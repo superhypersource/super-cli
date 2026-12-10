@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+import { pathToFileURL } from "node:url";
+import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
+import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
+import { startMcpStdioServer } from "./mcp/server.ts";
+import type { ToolContext } from "./types.ts";
+
+export interface ParsedCliArgs {
+  command: string;
+  json: boolean;
+  help: boolean;
+  version: boolean;
+  path?: string;
+}
+
+export interface CliIo {
+  stdout: (line: string) => void;
+  stderr: (line: string) => void;
+  cwd: string;
+}
+
+export function parseCliArgs(argv: string[]): ParsedCliArgs {
+  const parsed: ParsedCliArgs = {
+    command: "help",
+    json: false,
+    help: false,
+    version: false,
+  };
+
+  let commandSet = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === "--help" || token === "-h") {
+      parsed.help = true;
+    } else if (token === "--version" || token === "-v") {
+      parsed.version = true;
+    } else if (token === "--json") {
+      parsed.json = true;
+    } else if (token === "--path" || token === "-p") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error(`Flag ${token} requires a directory path value.`);
+      }
+      parsed.path = next;
+      i += 1;
+    } else if (!token.startsWith("-") && !commandSet) {
+      parsed.command = token;
+      commandSet = true;
+    } else {
+      throw new Error(`Unknown argument: ${token}`);
+    }
+  }
+
+  if (parsed.help) parsed.command = "help";
+  return parsed;
+}
+
+export function formatHelpText(): string {
+  const commandLines = CORE_TOOLS.map(
+    (t) => `  ${t.cliCommand.padEnd(10)} ${t.description} (MCP: ${t.name})`,
+  ).join("\n");
+
+  return [
+    `${CLI_NAME} v${CLI_VERSION} — Super & Hyper Open-Source CLI + MCP server`,
+    "",
+    "Usage:",
+    "  super <command> [options]",
+    "",
+    "Commands:",
+    commandLines,
+    "  mcp        Start the MCP stdio JSON-RPC 2.0 server",
+    "",
+    "Options:",
+    "  --path, -p <dir>   Target directory for doctor/scan",
+    "  --json             Emit structured JSON output",
+    "  --version, -v      Print version",
+    "  --help, -h         Show this help message",
+  ].join("\n");
+}
+
+export async function runCli(argv: string[], io: CliIo): Promise<number> {
+  let args: ParsedCliArgs;
+  try {
+    args = parseCliArgs(argv);
+  } catch (err) {
+    io.stderr(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
+
+  if (args.version) {
+    io.stdout(`${CLI_NAME} v${CLI_VERSION}`);
+    return 0;
+  }
+
+  if (args.command === "help") {
+    io.stdout(formatHelpText());
+    return 0;
+  }
+
+  const ctx: ToolContext = {
+    cwd: io.cwd,
+    backend: createRuntimeBackend(),
+  };
+
+  if (args.command === "mcp") {
+    await startMcpStdioServer(ctx);
+    return 0;
+  }
+
+  const tool = findToolByCliCommand(args.command);
+  if (!tool) {
+    io.stderr(`Unknown command: ${args.command}. Run with --help for usage.`);
+    return 2;
+  }
+
+  const toolArgs: Record<string, unknown> = args.path ? { path: args.path } : {};
+  const result = await tool.execute(toolArgs, ctx);
+
+  if (args.json) {
+    io.stdout(JSON.stringify(result, null, 2));
+  } else {
+    io.stdout(result.summary);
+  }
+
+  return result.ok ? 0 : 1;
+}
+
+const isMain =
+  typeof process.argv[1] === "string" &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMain) {
+  const exitCode = await runCli(process.argv.slice(2), {
+    stdout: (line) => process.stdout.write(`${line}\n`),
+    stderr: (line) => process.stderr.write(`${line}\n`),
+    cwd: process.cwd(),
+  });
+  process.exitCode = exitCode;
+}
