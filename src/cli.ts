@@ -12,6 +12,7 @@ export interface ParsedCliArgs {
   help: boolean;
   version: boolean;
   execute: boolean;
+  strict: boolean;
   path?: string;
   port?: number;
   sector?: string;
@@ -33,6 +34,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     help: false,
     version: false,
     execute: false,
+    strict: false,
   };
 
   let commandSet = false;
@@ -46,6 +48,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.json = true;
     } else if (token === "--execute") {
       parsed.execute = true;
+    } else if (token === "--strict") {
+      parsed.strict = true;
     } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -105,6 +109,7 @@ export function formatHelpText(): string {
     "  --brand <name>     White-label brand name for `forge`",
     "  --out <dir>        Output directory for `forge`",
     "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
+    "  --strict           Require multi-node MCP mesh validation in `mesh`",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
     "  --help, -h         Show this help message",
@@ -169,6 +174,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.brand) toolArgs.brand = args.brand;
   if (args.out) toolArgs.out = args.out;
   if (args.execute) toolArgs.execute = true;
+  if (args.strict) toolArgs.strict = true;
   const result = await tool.execute(toolArgs, ctx);
 
   if (args.json) {
