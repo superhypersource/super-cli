@@ -58,6 +58,11 @@ export interface ToolJsonSchema {
 export interface ToolContext {
   cwd: string;
   backend: RuntimeBackend;
+  commandRunner?: (
+    cmd: string,
+    args: string[],
+    cwd?: string,
+  ) => Promise<{ stdout: string; stderr: string }>;
 }
 
 export interface ToolExecutionResult {
