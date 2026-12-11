@@ -4,9 +4,17 @@
 
 # `super-cli`
 
+[![Mission Control](https://img.shields.io/badge/Mission_Control-GitHub_Pages-10B981?style=flat-square&logo=github)](https://superhypersource.github.io/super-cli/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22D3EE?style=flat-square)](./LICENSE)
+[![Design: CC-BY-SA 4.0](https://img.shields.io/badge/Design-CC--BY--SA_4.0-F59E0B?style=flat-square)](./design/README.md)
+
+**Live Mission Control & MCP Inspector:** https://superhypersource.github.io/super-cli/
+
 **Flagship CLI + MCP-first developer tool from [`superhypersource`](https://github.com/superhypersource).**
 
-Modular Day-1 TypeScript core · Native MCP `stdio` server · Phase 2 Rust native module seam
+Modular Day-1 TypeScript core · Native MCP `stdio` server · Mission Control Web UI · Phase 2 Rust native module seam
+
+<img src="./design/mission-control-preview.png" alt="Super CLI — Mission Control & MCP Inspector Stitch Preview" width="900" />
 
 </div>
 
@@ -32,6 +40,9 @@ node src/cli.ts doctor --json
 # Start the MCP stdio server
 node src/cli.ts mcp
 
+# Launch the local Mission Control & MCP Inspector Web UI
+node src/cli.ts ui
+
 # Run test suite
 node --test tests/*.test.ts
 ```
@@ -51,8 +62,10 @@ super-cli/
 │   ├── core/
 │   │   ├── runtime.ts  # Phase 1 TS runtime + Phase 2 Rust bridge seam
 │   │   └── tools.ts    # Shared capabilities (CLI + MCP parity)
-│   └── mcp/
-│       └── server.ts   # Clean-room MCP stdio JSON-RPC 2.0 server
+│   ├── mcp/
+│   │   └── server.ts   # Clean-room MCP stdio JSON-RPC 2.0 server
+│   └── ui/
+│       └── dashboard.ts # Stitch-designed Mission Control & MCP Inspector Web UI
 └── tests/
     ├── cli.test.ts     # CLI command & output tests
     └── mcp.test.ts     # MCP protocol & tool execution tests

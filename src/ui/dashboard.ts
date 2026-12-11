@@ -21,6 +21,15 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${safeTitle} — Mission Control &amp; MCP Inspector</title>
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#10b981" />
+  <meta name="description" content="Super CLI Mission Control &amp; MCP JSON-RPC 2.0 Inspector for superhypersource/super-cli." />
+  <link rel="canonical" href="https://superhypersource.github.io/super-cli/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${safeTitle} — Mission Control &amp; MCP Inspector" />
+  <meta property="og:description" content="Inspect runtime status, Manifesto doctor checks, secret scans, and live MCP JSON-RPC 2.0 calls." />
+  <meta property="og:url" content="https://superhypersource.github.io/super-cli/" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230c1017'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='700' font-size='14' fill='%2310b981'%3ES%3E_%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -491,6 +500,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     </div>
 
     <div class="topbar-actions">
+      <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill" style="text-decoration:none;">GitHub</a>
       <span id="backend-pill" class="pill pill-cyan">phase1-ts</span>
       <button id="run-all-btn" type="button" class="btn-primary">
         <span>▶</span>
