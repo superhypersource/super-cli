@@ -21,7 +21,22 @@ Instructions for AI coding agents and human contributors working in `super-cli`.
 
 ## Verification Commands
 
-```powershell
+Activate the versioned pre-commit hook once per clone:
+
+```bash
+git config core.hooksPath .githooks
+# or: npm run hooks:install
+```
+
+Run the exact checks enforced by CI before pushing:
+
+```bash
+npm run lint
+npm run format:check
+npm run format
+npm run secret-check
+npm run secret-check:staged
+npm run typecheck
 node --test tests/*.test.ts
 node src/cli.ts --help
 node src/cli.ts doctor --json

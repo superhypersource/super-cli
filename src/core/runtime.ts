@@ -1,11 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import type {
-  RuntimeBackend,
-  RuntimeInfo,
-  SecretFinding,
-  SecretScanReport,
-} from "../types.ts";
+import type { RuntimeBackend, RuntimeInfo, SecretFinding, SecretScanReport } from "../types.ts";
 
 export const CLI_NAME = "super-cli";
 export const CLI_VERSION = "0.1.0";
@@ -18,11 +13,17 @@ interface SecretRule {
 }
 
 const SECRET_RULES: SecretRule[] = [
-  { name: "github-token", pattern: /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
+  {
+    name: "github-token",
+    pattern: /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
+  },
   { name: "aws-access-key", pattern: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: "private-key-header", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
   { name: "google-api-key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
-  { name: "generic-bearer-secret", pattern: /\b(sk-[A-Za-z0-9]{24,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/ },
+  {
+    name: "generic-bearer-secret",
+    pattern: /\b(sk-[A-Za-z0-9]{24,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/,
+  },
 ];
 
 function redactMatch(match: string): string {
@@ -70,7 +71,10 @@ export function createRuntimeBackend(): RuntimeBackend {
       const findings: SecretFinding[] = [];
       for (const filePath of files) {
         const relPath = relative(targetDir, filePath).replaceAll("\\", "/");
-        if (/^\.env(\.|$)/.test(relPath.split("/").pop() ?? "") && !relPath.endsWith(".env.example")) {
+        if (
+          /^\.env(\.|$)/.test(relPath.split("/").pop() ?? "") &&
+          !relPath.endsWith(".env.example")
+        ) {
           findings.push({
             file: relPath,
             line: 1,

@@ -14,9 +14,16 @@
     "test": "node --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "doctor": "node ./src/cli.ts doctor",
-    "scan": "node ./src/cli.ts scan"
+    "scan": "node ./src/cli.ts scan",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "secret-check": "node ./scripts/secret-check.mjs",
+    "secret-check:staged": "node ./scripts/secret-check.mjs --staged",
+    "hooks:install": "git config core.hooksPath .githooks"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@types/node": "^22.18.0",
     "typescript": "^5.8.3"
   },

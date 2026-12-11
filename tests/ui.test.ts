@@ -47,7 +47,11 @@ test("UI server serves Mission Control HTML and executes live tools + MCP calls"
       }),
     });
     assert.equal(mcpRes.status, 200);
-    const mcpPayload = (await mcpRes.json()) as { jsonrpc: string; id: number; result: { isError: boolean } };
+    const mcpPayload = (await mcpRes.json()) as {
+      jsonrpc: string;
+      id: number;
+      result: { isError: boolean };
+    };
     assert.equal(mcpPayload.jsonrpc, "2.0");
     assert.equal(mcpPayload.id, 7);
     assert.equal(mcpPayload.result.isError, false);

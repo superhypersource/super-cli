@@ -87,9 +87,11 @@ export interface ForgeInput {
   execute?: boolean;
 }
 
-export interface CommandRunner {
-  (cmd: string, args: string[], cwd?: string): Promise<{ stdout: string; stderr: string }>;
-}
+export type CommandRunner = (
+  cmd: string,
+  args: string[],
+  cwd?: string,
+) => Promise<{ stdout: string; stderr: string }>;
 
 async function defaultCommandRunner(
   cmd: string,
@@ -149,7 +151,11 @@ export async function runForgePipeline(
   const blueprint = findSectorBlueprint(input.sector);
   const query = (input.query || blueprint.searchQuery).trim();
   const brandName = (input.brand || `${blueprint.id}-studio`).trim();
-  const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
+  const slug =
+    brandName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "forged-app";
   const execute = Boolean(input.execute);
 
   const searchArgs = [
@@ -177,7 +183,14 @@ export async function runForgePipeline(
       const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
       const safeRepos = filterPermissiveRepos(rawList).slice(0, 2);
       for (const candidate of safeRepos) {
-        const forkArgs = ["repo", "fork", candidate.fullName, "--org", "superhypersource", "--clone=false"];
+        const forkArgs = [
+          "repo",
+          "fork",
+          candidate.fullName,
+          "--org",
+          "superhypersource",
+          "--clone=false",
+        ];
         await runner("gh", forkArgs, input.orgRoot);
         forkTargets.push({
           repo: candidate.fullName,

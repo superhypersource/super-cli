@@ -3,8 +3,8 @@ import { pathToFileURL } from "node:url";
 import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
 import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
 import { startMcpStdioServer } from "./mcp/server.ts";
-import { startUiServer } from "./ui/server.ts";
 import type { ToolContext } from "./types.ts";
+import { startUiServer } from "./ui/server.ts";
 
 export interface ParsedCliArgs {
   command: string;
@@ -50,7 +50,12 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.execute = true;
     } else if (token === "--strict") {
       parsed.strict = true;
-    } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
+    } else if (
+      token === "--sector" ||
+      token === "--query" ||
+      token === "--brand" ||
+      token === "--out"
+    ) {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
         throw new Error(`Flag ${token} requires a value.`);
@@ -187,8 +192,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 }
 
 const isMain =
-  typeof process.argv[1] === "string" &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
+  typeof process.argv[1] === "string" && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMain) {
   const exitCode = await runCli(process.argv.slice(2), {

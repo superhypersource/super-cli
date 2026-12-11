@@ -39,7 +39,9 @@ export function createUiServer(ctx: ToolContext): Server {
           return;
         }
         const args =
-          typeof body.arguments === "object" && body.arguments !== null && !Array.isArray(body.arguments)
+          typeof body.arguments === "object" &&
+          body.arguments !== null &&
+          !Array.isArray(body.arguments)
             ? (body.arguments as Record<string, unknown>)
             : {};
         const result = await executeCoreTool(toolName, args, ctx);

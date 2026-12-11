@@ -54,10 +54,7 @@ test("MCP notifications return null", async () => {
 
 test("MCP tools/list and tools/call execute super_doctor", async () => {
   const ctx = makeContext();
-  const listRes = await handleMcpMessage(
-    { jsonrpc: "2.0", id: 2, method: "tools/list" },
-    ctx,
-  );
+  const listRes = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" }, ctx);
   assert.ok(listRes && listRes.result);
   const tools = (listRes.result as { tools: Array<{ name: string }> }).tools;
   assert.ok(tools.some((t) => t.name === "super_doctor"));
@@ -163,7 +160,10 @@ test("MCP tools/call executes super_mesh in standalone mode and enforces strict 
       ctx,
     );
     assert.ok(standaloneRes && standaloneRes.result);
-    const standaloneData = standaloneRes.result as { isError: boolean; content: Array<{ text: string }> };
+    const standaloneData = standaloneRes.result as {
+      isError: boolean;
+      content: Array<{ text: string }>;
+    };
     const standaloneParsed = JSON.parse(standaloneData.content[0].text) as {
       ok: boolean;
       data: { mode: string; strict: boolean; nodeCount: number; mcpReadyCount: number };

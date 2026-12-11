@@ -4,16 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { parseCliArgs, runCli } from "../src/cli.ts";
-import {
-  filterPermissiveRepos,
-  findSectorBlueprint,
-  runForgePipeline,
-} from "../src/core/forge.ts";
+import { filterPermissiveRepos, findSectorBlueprint, runForgePipeline } from "../src/core/forge.ts";
 
-async function seedRepoFixture(
-  repoDir: string,
-  options: { mcpEntry?: string } = {},
-) {
+async function seedRepoFixture(repoDir: string, options: { mcpEntry?: string } = {}) {
   await mkdir(repoDir, { recursive: true });
   await Promise.all([
     writeFile(join(repoDir, "AGENTS.md"), "# Agents\n", "utf8"),
@@ -87,14 +80,7 @@ test("runForgePipeline produces dry-run plan and executes with mock runner", asy
 });
 
 test("CLI forge and verify commands emit valid JSON reports in standalone and multi-repo fixtures", async () => {
-  const parsed = parseCliArgs([
-    "forge",
-    "--sector",
-    "healthcare",
-    "--brand",
-    "CarePlus",
-    "--json",
-  ]);
+  const parsed = parseCliArgs(["forge", "--sector", "healthcare", "--brand", "CarePlus", "--json"]);
   assert.equal(parsed.command, "forge");
   assert.equal(parsed.sector, "healthcare");
 

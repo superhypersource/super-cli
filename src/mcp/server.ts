@@ -1,12 +1,7 @@
 import { createInterface } from "node:readline";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS, executeCoreTool, findToolByName } from "../core/tools.ts";
-import type {
-  JsonRpcId,
-  JsonRpcRequest,
-  JsonRpcResponse,
-  ToolContext,
-} from "../types.ts";
+import type { JsonRpcId, JsonRpcRequest, JsonRpcResponse, ToolContext } from "../types.ts";
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
 
@@ -14,7 +9,12 @@ function okResponse(id: JsonRpcId, result: unknown): JsonRpcResponse {
   return { jsonrpc: "2.0", id, result };
 }
 
-function errorResponse(id: JsonRpcId, code: number, message: string, data?: unknown): JsonRpcResponse {
+function errorResponse(
+  id: JsonRpcId,
+  code: number,
+  message: string,
+  data?: unknown,
+): JsonRpcResponse {
   return {
     jsonrpc: "2.0",
     id,
@@ -34,7 +34,7 @@ export async function handleMcpMessage(
   }
 
   const req = raw as Partial<JsonRpcRequest>;
-  const hasId = Object.prototype.hasOwnProperty.call(req, "id");
+  const hasId = Object.hasOwn(req, "id");
   const id: JsonRpcId = req.id ?? null;
 
   if (req.jsonrpc !== "2.0" || typeof req.method !== "string") {

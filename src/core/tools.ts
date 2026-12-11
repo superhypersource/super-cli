@@ -1,6 +1,5 @@
 import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { runForgePipeline } from "./forge.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
@@ -8,6 +7,7 @@ import type {
   ToolContext,
   ToolExecutionResult,
 } from "../types.ts";
+import { runForgePipeline } from "./forge.ts";
 
 const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: string[] }> = {
   "super-cli": {
@@ -94,9 +94,7 @@ async function hasSiblingOrgNodes(orgCandidate: string, activeName: string): Pro
     .filter((e) => e.isDirectory() && !MESH_IGNORED_DIRS.has(e.name) && e.name !== activeName)
     .map((e) => e.name);
 
-  return siblingDirs.some((sibling) =>
-    (KNOWN_ORG_REPOS as readonly string[]).includes(sibling),
-  );
+  return siblingDirs.some((sibling) => (KNOWN_ORG_REPOS as readonly string[]).includes(sibling));
 }
 
 async function inspectMeshNode(dir: string, name: string) {
@@ -149,13 +147,15 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
   {
     name: "super_doctor",
     cliCommand: "doctor",
-    description: "Check Super & Hyper Open-Source repo readiness (AGENTS.md, LICENSE, design/, .gitignore).",
+    description:
+      "Check Super & Hyper Open-Source repo readiness (AGENTS.md, LICENSE, design/, .gitignore).",
     inputSchema: {
       type: "object",
       properties: {
         path: {
           type: "string",
-          description: "Target repository directory to inspect (defaults to current working directory).",
+          description:
+            "Target repository directory to inspect (defaults to current working directory).",
         },
       },
       additionalProperties: false,
@@ -200,7 +200,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       properties: {
         path: {
           type: "string",
-          description: "Target directory to scan for accidental secrets (defaults to current working directory).",
+          description:
+            "Target directory to scan for accidental secrets (defaults to current working directory).",
         },
       },
       additionalProperties: false,
@@ -277,7 +278,9 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             const repoDirs = entries
               .filter((e) => e.isDirectory() && !MESH_IGNORED_DIRS.has(e.name))
               .map((e) => e.name);
-            return Promise.all(repoDirs.map((name) => inspectMeshNode(resolve(orgRoot, name), name)));
+            return Promise.all(
+              repoDirs.map((name) => inspectMeshNode(resolve(orgRoot, name), name)),
+            );
           })();
 
       const mcpNodes = nodes.filter((n) => n.mcpReady).length;
@@ -285,11 +288,14 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       const mode: "standalone" | "multi-node" =
         standaloneRepoDir !== null || nodes.length < 2 ? "standalone" : "multi-node";
       const strictMultiNode = Boolean(args.strict) || mode === "multi-node";
-      const ok = strictMultiNode ? nodes.length > 0 && mcpNodes >= 2 : nodes.length > 0 && mcpNodes >= 1;
+      const ok = strictMultiNode
+        ? nodes.length > 0 && mcpNodes >= 2
+        : nodes.length > 0 && mcpNodes >= 1;
       const nextActions = nodes
         .filter((n) => !n.manifestoReady || !n.mcpReady)
-        .map((n) =>
-          `${n.name}: ${!n.mcpReady ? "add MCP/bridge entry" : ""}${!n.mcpReady && !n.manifestoReady ? " + " : ""}${!n.manifestoReady ? "add missing AGENTS.md/LICENSE/.gitignore/design" : ""}`
+        .map(
+          (n) =>
+            `${n.name}: ${!n.mcpReady ? "add MCP/bridge entry" : ""}${!n.mcpReady && !n.manifestoReady ? " + " : ""}${!n.manifestoReady ? "add missing AGENTS.md/LICENSE/.gitignore/design" : ""}`,
         );
 
       return {
@@ -358,7 +364,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       properties: {
         sector: {
           type: "string",
-          description: "Target sector blueprint: retail | healthcare | realestate | coaching | enterprise.",
+          description:
+            "Target sector blueprint: retail | healthcare | realestate | coaching | enterprise.",
         },
         query: {
           type: "string",
@@ -378,7 +385,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         },
         execute: {
           type: "boolean",
-          description: "When true, execute gh search/fork and devstack-box generation; otherwise return dry-run plan.",
+          description:
+            "When true, execute gh search/fork and devstack-box generation; otherwise return dry-run plan.",
         },
       },
       additionalProperties: false,
@@ -424,11 +432,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           ? forgeReport.stages.containerize.outputDir
           : defaultVerifyTarget;
 
-      const verify = await executeCoreTool(
-        "super_verify",
-        { path: verifyTarget, orgRoot },
-        ctx,
-      );
+      const verify = await executeCoreTool("super_verify", { path: verifyTarget, orgRoot }, ctx);
 
       return {
         ok: verify.ok,
