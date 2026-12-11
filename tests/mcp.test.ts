@@ -56,6 +56,28 @@ test("MCP tools/list and tools/call execute super_doctor", async () => {
   assert.equal(parsed.ok, true);
 });
 
+test("MCP tools/call executes super_mesh across super-oss org nodes", async () => {
+  const ctx = makeContext();
+  const callRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "super_mesh", arguments: {} },
+    },
+    ctx,
+  );
+  assert.ok(callRes && callRes.result);
+  const callData = callRes.result as { isError: boolean; content: Array<{ text: string }> };
+  const parsed = JSON.parse(callData.content[0].text) as {
+    ok: boolean;
+    data: { nodeCount: number; nodes: Array<{ name: string; mcpReady: boolean }> };
+  };
+  assert.equal(parsed.ok, true);
+  assert.ok(parsed.data.nodes.some((n) => n.name === "super-cli" && n.mcpReady));
+  assert.ok(parsed.data.nodes.some((n) => n.name === "devstack-box" && n.mcpReady));
+});
+
 test("MCP resources/read returns super://runtime", async () => {
   const res = await handleMcpMessage(
     {
