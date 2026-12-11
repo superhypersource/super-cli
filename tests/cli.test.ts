@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -67,4 +67,160 @@ test("runCli scan flags synthetic secret and redacts output", async () => {
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
+});
+
+test("runCli doctor default terminal output prints itemized checks and remediation hints on failure", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-doctor-fail-"));
+  try {
+    await writeFile(join(tempDir, "LICENSE"), "MIT\n", "utf8");
+
+    const { out, err, io } = createTestIo(tempDir);
+    const code = await runCli(["doctor"], io);
+    const output = out.join("\n");
+
+    assert.equal(code, 1);
+    assert.equal(err.length, 0);
+    assert.match(output, /Doctor: 1\/4 Manifesto checks passed/);
+    assert.match(output, /\[PASS\] LICENSE \(present\)/);
+    assert.match(output, /\[FAIL\] AGENTS\.md \(missing\)/);
+    assert.match(output, /\[FAIL\] \.gitignore \(missing\)/);
+    assert.match(output, /\[FAIL\] design \(missing\)/);
+    assert.match(output, /Fix: .*AGENTS\.md/);
+    assert.match(output, /Fix: .*\.gitignore/);
+    assert.match(output, /Fix: .*design\//);
+    assert.doesNotMatch(output, /Fix: .*LICENSE/);
+
+    const jsonRun = createTestIo(tempDir);
+    const jsonCode = await runCli(["doctor", "--json"], jsonRun.io);
+    assert.equal(jsonCode, 1);
+    const payload = JSON.parse(jsonRun.out.join("\n"));
+    const licenseCheck = payload.data.checks.find((c: { name: string }) => c.name === "LICENSE");
+    const agentsCheck = payload.data.checks.find((c: { name: string }) => c.name === "AGENTS.md");
+    assert.equal(licenseCheck.remediation, undefined);
+    assert.equal(typeof agentsCheck.remediation, "string");
+    assert.ok(agentsCheck.remediation.length > 0);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runCli doctor default terminal output omits remediation hints when healthy", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const { out, err, io } = createTestIo(repoRoot);
+  const code = await runCli(["doctor"], io);
+  const output = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.equal(err.length, 0);
+  assert.match(output, /Doctor: 4\/4 Manifesto checks passed/);
+  assert.match(output, /\[PASS\] AGENTS\.md \(present\)/);
+  assert.match(output, /\[PASS\] LICENSE \(present\)/);
+  assert.match(output, /\[PASS\] \.gitignore \(present\)/);
+  assert.match(output, /\[PASS\] design \(present\)/);
+  assert.doesNotMatch(output, /\[FAIL\]/);
+  assert.doesNotMatch(output, /Fix:/);
+});
+
+test("runCli scan default terminal output prints redacted findings on failure and stays clean on pass", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-human-"));
+  try {
+    await writeFile(join(tempDir, "clean.txt"), "hello world\n", "utf8");
+    const cleanRun = createTestIo(tempDir);
+    const cleanCode = await runCli(["scan"], cleanRun.io);
+    const cleanOutput = cleanRun.out.join("\n");
+
+    assert.equal(cleanCode, 0);
+    assert.match(cleanOutput, /Secret scan passed/);
+    assert.doesNotMatch(cleanOutput, /\[FINDING\]/);
+    assert.doesNotMatch(cleanOutput, /Fix:/);
+
+    const synthetic = ["ghp", "ExampleSecretTokenValue123456"].join("_");
+    await writeFile(join(tempDir, "sample.txt"), `TOKEN=${synthetic}\n`, "utf8");
+
+    const failRun = createTestIo(tempDir);
+    const failCode = await runCli(["scan"], failRun.io);
+    const failOutput = failRun.out.join("\n");
+
+    assert.equal(failCode, 1);
+    assert.match(failOutput, /Secret scan flagged 1 finding\(s\)/);
+    assert.match(failOutput, /\[FINDING\] sample\.txt:1 \[github-token\] ghp_\.\.\.3456/);
+    assert.match(failOutput, /Fix:/);
+    assert.ok(!failOutput.includes(synthetic));
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runCli mesh default terminal output prints node readiness and nextActions when present", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-mesh-human-"));
+  try {
+    const cliDir = join(orgRoot, "super-cli");
+    await mkdir(join(cliDir, "src", "mcp"), { recursive: true });
+    await mkdir(join(cliDir, "design"), { recursive: true });
+    await writeFile(join(cliDir, "src", "mcp", "server.ts"), "// mcp\n", "utf8");
+    await writeFile(join(cliDir, "AGENTS.md"), "# agents\n", "utf8");
+    await writeFile(join(cliDir, "LICENSE"), "MIT\n", "utf8");
+    await writeFile(join(cliDir, ".gitignore"), "node_modules/\n", "utf8");
+
+    const incompleteDir = join(orgRoot, "hypergit");
+    await mkdir(incompleteDir, { recursive: true });
+
+    const { out, io } = createTestIo(orgRoot);
+    const code = await runCli(["mesh"], io);
+    const output = out.join("\n");
+
+    assert.equal(code, 1);
+    assert.match(output, /Neural Mesh \[multi-node\]/);
+    assert.match(output, /\[READY\] super-cli — MCP: ready, Manifesto: ready/);
+    assert.match(output, /\[WARN\] hypergit — MCP: missing, Manifesto: incomplete/);
+    assert.match(output, /Next actions:/);
+    assert.match(output, /- hypergit: add MCP\/bridge entry \+ add missing AGENTS\.md\/LICENSE\/\.gitignore\/design/);
+
+    const cleanStandalone = createTestIo(cliDir);
+    const standaloneCode = await runCli(["mesh", "--path", cliDir], cleanStandalone.io);
+    const standaloneOutput = cleanStandalone.out.join("\n");
+
+    assert.equal(standaloneCode, 0);
+    assert.match(standaloneOutput, /\[READY\] super-cli — MCP: ready, Manifesto: ready/);
+    assert.doesNotMatch(standaloneOutput, /Next actions:/);
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
+});
+
+test("runCli verify default terminal output renders doctor, secret scan, and mesh sections", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-verify-human-"));
+  try {
+    const synthetic = ["ghp", "VerifySecretTokenValue987654"].join("_");
+    await writeFile(join(tempDir, "AGENTS.md"), "# agents\n", "utf8");
+    await writeFile(join(tempDir, "leak.txt"), `SECRET=${synthetic}\n`, "utf8");
+
+    const { out, io } = createTestIo(tempDir);
+    const code = await runCli(["verify"], io);
+    const output = out.join("\n");
+
+    assert.equal(code, 1);
+    assert.match(output, /Verify FAILED:/);
+    assert.match(output, /^Doctor:$/m);
+    assert.match(output, /\[PASS\] AGENTS\.md \(present\)/);
+    assert.match(output, /\[FAIL\] LICENSE \(missing\)/);
+    assert.match(output, /^Secret Scan:$/m);
+    assert.match(output, /\[FINDING\] leak\.txt:1 \[github-token\] ghp_\.\.\.7654/);
+    assert.ok(!output.includes(synthetic));
+    assert.match(output, /^Neural Mesh:$/m);
+    assert.match(output, /Next actions:/);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runCli status default terminal output preserves single-line summary", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const { out, io } = createTestIo(repoRoot);
+  const code = await runCli(["status"], io);
+
+  assert.equal(code, 0);
+  assert.equal(out.length, 1);
+  assert.match(out[0], /^super-cli v/);
+  assert.ok(!out[0].includes("\n"));
 });
