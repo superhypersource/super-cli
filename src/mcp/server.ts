@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS, executeCoreTool, findToolByName } from "../core/tools.ts";
+import { createMcpLifecycle } from "../lifecycle.ts";
 import type {
   JsonRpcId,
   JsonRpcRequest,
@@ -130,30 +131,72 @@ export async function handleMcpMessage(
   }
 }
 
+export interface McpStdioServerOptions {
+  input?: NodeJS.ReadableStream;
+  output?: Pick<NodeJS.WriteStream, "write">;
+  stderr?: Pick<NodeJS.WriteStream, "write">;
+  shutdownTimeoutMs?: number | string;
+  registerSignals?: boolean;
+}
+
 /**
  * Starts the newline-delimited JSON-RPC 2.0 MCP stdio server.
  * Diagnostics must go to stderr so stdout remains strictly valid JSON-RPC frames.
  */
-export async function startMcpStdioServer(ctx: ToolContext): Promise<void> {
+export async function startMcpStdioServer(
+  ctx: ToolContext,
+  options: McpStdioServerOptions = {},
+): Promise<void> {
+  const input = options.input ?? process.stdin;
+  const output = options.output ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
   const rl = createInterface({
-    input: process.stdin,
+    input,
     crlfDelay: Infinity,
   });
 
-  for await (const line of rl) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) continue;
+  let activeRequest: Promise<void> = Promise.resolve();
 
-    let response: JsonRpcResponse | null;
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      response = await handleMcpMessage(parsed, ctx);
-    } catch {
-      response = errorResponse(null, -32700, "Parse error");
-    }
+  const lifecycle = createMcpLifecycle({
+    serviceName: "super-cli-mcp",
+    rl,
+    stderr,
+    shutdownTimeoutMs: options.shutdownTimeoutMs,
+    waitForDrain: () => activeRequest.catch(() => {}),
+  });
 
-    if (response !== null) {
-      process.stdout.write(`${JSON.stringify(response)}\n`);
+  if (options.registerSignals !== false) {
+    lifecycle.attachSignals();
+  }
+
+  try {
+    for await (const line of rl) {
+      if (lifecycle.isShuttingDown()) {
+        break;
+      }
+
+      const trimmed = line.trim();
+      if (trimmed.length === 0) continue;
+
+      const work = (async () => {
+        let response: JsonRpcResponse | null;
+        try {
+          const parsed: unknown = JSON.parse(trimmed);
+          response = await handleMcpMessage(parsed, ctx);
+        } catch {
+          response = errorResponse(null, -32700, "Parse error");
+        }
+
+        if (response !== null) {
+          output.write(`${JSON.stringify(response)}\n`);
+        }
+      })();
+
+      activeRequest = work;
+      await work;
     }
+  } finally {
+    lifecycle.detachSignals();
+    rl.close();
   }
 }

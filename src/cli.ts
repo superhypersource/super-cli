@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
 import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
+import { createHttpLifecycle, type HttpLifecycle } from "./lifecycle.ts";
 import { startMcpStdioServer } from "./mcp/server.ts";
 import { startUiServer } from "./ui/server.ts";
 import type { ToolContext } from "./types.ts";
@@ -148,16 +149,25 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
   if (args.command === "ui") {
     const port = args.port ?? 4173;
-    const server = await startUiServer(ctx, port);
+    let lifecycle: HttpLifecycle | null = null;
+    let server;
+    try {
+      server = await startUiServer(ctx, port, {
+        isDraining: () => Boolean(lifecycle?.isDraining()),
+      });
+    } catch (err) {
+      io.stderr(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const addr = server.address();
     const boundPort = typeof addr === "object" && addr ? addr.port : port;
     io.stdout(`Super CLI Mission Control running at http://127.0.0.1:${boundPort}`);
     await new Promise<void>((resolve) => {
-      const close = () => {
-        server.close(() => resolve());
-      };
-      process.once("SIGINT", close);
-      process.once("SIGTERM", close);
+      lifecycle = createHttpLifecycle(server, {
+        serviceName: "super-cli-ui",
+        onShutdownComplete: () => resolve(),
+      });
+      lifecycle.attachSignals();
     });
     return 0;
   }
