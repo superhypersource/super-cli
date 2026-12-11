@@ -312,9 +312,12 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const candidateOrg = resolveTargetDir(args.path, ctx.cwd);
-      const orgRoot = (await pathExists(resolve(candidateOrg, "devstack-box")))
-        ? candidateOrg
-        : dirname(candidateOrg);
+      let orgRoot = candidateOrg;
+      if (await pathExists(resolve(candidateOrg, "super-oss", "devstack-box"))) {
+        orgRoot = resolve(candidateOrg, "super-oss");
+      } else if (!(await pathExists(resolve(candidateOrg, "devstack-box")))) {
+        orgRoot = dirname(candidateOrg);
+      }
 
       const forgeReport = await runForgePipeline({
         sector: typeof args.sector === "string" ? args.sector : undefined,
@@ -327,7 +330,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
 
       const verifyTarget = forgeReport.stages.containerize.executed && forgeReport.stages.containerize.outputDir
         ? forgeReport.stages.containerize.outputDir
-        : ctx.cwd;
+        : resolve(orgRoot, "super-cli");
 
       const verify = await executeCoreTool(
         "super_verify",

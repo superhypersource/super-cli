@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-export const ALLOWED_LICENSES = new Set(["MIT", "Apache-2.0", "BSD-3-Clause"]);
+export const ALLOWED_LICENSES = new Set(["mit", "apache-2.0", "bsd-3-clause"]);
 
 export interface SectorBlueprint {
   id: string;
@@ -116,7 +116,7 @@ export function filterPermissiveRepos(repos: CandidateRepo[]): CandidateRepo[] {
       typeof repo.license === "string"
         ? repo.license
         : (repo.license?.spdx_id ?? repo.license?.key ?? "");
-    return ALLOWED_LICENSES.has(String(spdx));
+    return ALLOWED_LICENSES.has(String(spdx).trim().toLowerCase());
   });
 }
 
@@ -155,7 +155,11 @@ export async function runForgePipeline(
   const searchArgs = [
     "search",
     "repos",
-    `${query} license:mit license:apache-2.0`,
+    query,
+    "--license",
+    "mit",
+    "--license",
+    "apache-2.0",
     "--sort",
     "stars",
     "--limit",
