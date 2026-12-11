@@ -7,7 +7,9 @@ import { parseCliArgs, runCli } from "../src/cli.ts";
 import {
   filterPermissiveRepos,
   findSectorBlueprint,
+  isValidRepoSlug,
   runForgePipeline,
+  validateSearchQuery,
 } from "../src/core/forge.ts";
 
 async function seedRepoFixture(
@@ -150,5 +152,130 @@ test("CLI forge and verify commands emit valid JSON reports in standalone and mu
       rm(standaloneParent, { recursive: true, force: true }),
       rm(multiOrgDir, { recursive: true, force: true }),
     ]);
+  }
+});
+
+test("validateSearchQuery and runForgePipeline reject flag-like, empty, and control-character queries", async () => {
+  assert.equal(validateSearchQuery("  pos inventory billing react express  "), "pos inventory billing react express");
+
+  const invalidQueries = [
+    "--unknown-flag-marker",
+    " --owner=attacker",
+    "-L",
+    "",
+    "   ",
+    "pos\n--owner=attacker",
+    "pos\r\ninventory",
+    "pos\x00inventory",
+  ];
+
+  for (const badQuery of invalidQueries) {
+    assert.throws(() => validateSearchQuery(badQuery), /Invalid forge search query/);
+  }
+
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-invalid-query-"));
+  try {
+    let runnerCalled = false;
+    for (const badQuery of ["--unknown-flag-marker", " --owner=attacker", "", "pos\ninventory"]) {
+      await assert.rejects(
+        runForgePipeline(
+          { sector: "retail", query: badQuery, orgRoot, execute: true },
+          async () => {
+            runnerCalled = true;
+            return { stdout: "[]", stderr: "" };
+          },
+        ),
+        /Invalid forge search query/,
+      );
+    }
+    assert.equal(runnerCalled, false);
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
+});
+
+test("runForgePipeline places -- before query in searchArgs and rejects malformed candidate.fullName before gh repo fork", async () => {
+  assert.equal(isValidRepoSlug("open/lms-mit"), true);
+  assert.equal(isValidRepoSlug("superhypersource/.github"), true);
+  assert.equal(isValidRepoSlug("--org=attacker"), false);
+  assert.equal(isValidRepoSlug("-evil/repo"), false);
+  assert.equal(isValidRepoSlug("owner/repo --clone"), false);
+  assert.equal(isValidRepoSlug("owner/repo/extra"), false);
+  assert.equal(isValidRepoSlug("../evil"), false);
+  assert.equal(isValidRepoSlug("no-slash"), false);
+
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-delim-"));
+  try {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const executed = await runForgePipeline(
+      {
+        sector: "retail",
+        query: "  pos inventory billing react express  ",
+        orgRoot,
+        execute: true,
+      },
+      async (cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === "gh" && args[0] === "search") {
+          return {
+            stdout: JSON.stringify([
+              { fullName: "--org=attacker", license: { spdx_id: "MIT" } },
+              { fullName: "-evil/repo", license: { spdx_id: "MIT" } },
+              { fullName: "owner/repo --clone=true", license: { spdx_id: "MIT" } },
+              { fullName: "valid-org/pos-app", license: { spdx_id: "MIT" } },
+              { fullName: "superhypersource/.github", license: { spdx_id: "Apache-2.0" } },
+            ]),
+            stderr: "",
+          };
+        }
+        return { stdout: "", stderr: "" };
+      },
+    );
+
+    const searchCall = calls.find((c) => c.cmd === "gh" && c.args[0] === "search");
+    assert.ok(searchCall);
+    assert.deepEqual(searchCall.args, [
+      "search",
+      "repos",
+      "--license",
+      "mit",
+      "--license",
+      "apache-2.0",
+      "--sort",
+      "stars",
+      "--limit",
+      "5",
+      "--json",
+      "fullName,license,stargazersCount,url",
+      "--",
+      "pos inventory billing react express",
+    ]);
+
+    const forkCalls = calls.filter((c) => c.cmd === "gh" && c.args[0] === "repo" && c.args[1] === "fork");
+    assert.equal(forkCalls.length, 2);
+    assert.deepEqual(forkCalls[0].args, [
+      "repo",
+      "fork",
+      "--org",
+      "superhypersource",
+      "--clone=false",
+      "--",
+      "valid-org/pos-app",
+    ]);
+    assert.deepEqual(forkCalls[1].args, [
+      "repo",
+      "fork",
+      "--org",
+      "superhypersource",
+      "--clone=false",
+      "--",
+      "superhypersource/.github",
+    ]);
+    assert.deepEqual(
+      executed.stages.discoverAndFork.forkTargets.map((t) => t.repo),
+      ["valid-org/pos-app", "superhypersource/.github"],
+    );
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
   }
 });

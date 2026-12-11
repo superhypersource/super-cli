@@ -51,6 +51,19 @@ test("UI server serves Mission Control HTML and executes live tools + MCP calls"
     assert.equal(mcpPayload.jsonrpc, "2.0");
     assert.equal(mcpPayload.id, 7);
     assert.equal(mcpPayload.result.isError, false);
+
+    const badForgeRes = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tool: "super_forge",
+        arguments: { sector: "retail", query: "--unknown-flag-marker", execute: true },
+      }),
+    });
+    assert.equal(badForgeRes.status, 400);
+    const badForgePayload = (await badForgeRes.json()) as { ok: boolean; error: string };
+    assert.equal(badForgePayload.ok, false);
+    assert.match(badForgePayload.error, /Invalid forge search query/);
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }

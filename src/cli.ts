@@ -52,7 +52,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.strict = true;
     } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
       const next = argv[i + 1];
-      if (!next || next.startsWith("-")) {
+      if (!next || next.trim().length === 0 || next.trim().startsWith("-")) {
         throw new Error(`Flag ${token} requires a value.`);
       }
       const key = token.slice(2) as "sector" | "query" | "brand" | "out";
@@ -60,7 +60,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       i += 1;
     } else if (token === "--path" || token === "-p") {
       const next = argv[i + 1];
-      if (!next || next.startsWith("-")) {
+      if (!next || next.trim().length === 0 || next.trim().startsWith("-")) {
         throw new Error(`Flag ${token} requires a directory path value.`);
       }
       parsed.path = next;

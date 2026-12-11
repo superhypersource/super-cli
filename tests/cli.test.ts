@@ -26,6 +26,14 @@ test("parseCliArgs parses commands and flags", () => {
   assert.equal(parsed.json, true);
 });
 
+test("parseCliArgs rejects flag-like or blank option values even with leading whitespace", () => {
+  assert.throws(() => parseCliArgs(["forge", "--query", " --owner=attacker"]), /Flag --query requires a value/);
+  assert.throws(() => parseCliArgs(["forge", "--query", "--unknown-flag-marker"]), /Flag --query requires a value/);
+  assert.throws(() => parseCliArgs(["forge", "--query", "   "]), /Flag --query requires a value/);
+  assert.throws(() => parseCliArgs(["doctor", "--path", " -v"]), /Flag --path requires a directory path value/);
+  assert.throws(() => parseCliArgs(["doctor", "-p", "   "]), /Flag -p requires a directory path value/);
+});
+
 test("runCli status --json returns runtime metadata", async () => {
   const repoRoot = resolve(import.meta.dirname, "..");
   const { out, err, io } = createTestIo(repoRoot);
