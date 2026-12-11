@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
 import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
 import { startMcpStdioServer } from "./mcp/server.ts";
+import { startUiServer } from "./ui/server.ts";
 import type { ToolContext } from "./types.ts";
 
 export interface ParsedCliArgs {
@@ -11,6 +12,7 @@ export interface ParsedCliArgs {
   help: boolean;
   version: boolean;
   path?: string;
+  port?: number;
 }
 
 export interface CliIo {
@@ -43,6 +45,14 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       }
       parsed.path = next;
       i += 1;
+    } else if (token === "--port") {
+      const next = argv[i + 1];
+      const parsedPort = Number(next);
+      if (!next || !Number.isInteger(parsedPort) || parsedPort <= 0 || parsedPort > 65535) {
+        throw new Error(`Flag ${token} requires a valid TCP port (1-65535).`);
+      }
+      parsed.port = parsedPort;
+      i += 1;
     } else if (!token.startsWith("-") && !commandSet) {
       parsed.command = token;
       commandSet = true;
@@ -69,9 +79,11 @@ export function formatHelpText(): string {
     "Commands:",
     commandLines,
     "  mcp        Start the MCP stdio JSON-RPC 2.0 server",
+    "  ui         Launch the Stitch-designed Mission Control & MCP Inspector web UI",
     "",
     "Options:",
-    "  --path, -p <dir>   Target directory for doctor/scan",
+    "  --path, -p <dir>   Target directory for doctor/scan/ui",
+    "  --port <port>      Port for `ui` web server (default: 4173)",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
     "  --help, -h         Show this help message",
@@ -98,12 +110,28 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   const ctx: ToolContext = {
-    cwd: io.cwd,
+    cwd: args.path ? args.path : io.cwd,
     backend: createRuntimeBackend(),
   };
 
   if (args.command === "mcp") {
     await startMcpStdioServer(ctx);
+    return 0;
+  }
+
+  if (args.command === "ui") {
+    const port = args.port ?? 4173;
+    const server = await startUiServer(ctx, port);
+    const addr = server.address();
+    const boundPort = typeof addr === "object" && addr ? addr.port : port;
+    io.stdout(`Super CLI Mission Control running at http://127.0.0.1:${boundPort}`);
+    await new Promise<void>((resolve) => {
+      const close = () => {
+        server.close(() => resolve());
+      };
+      process.once("SIGINT", close);
+      process.once("SIGTERM", close);
+    });
     return 0;
   }
 
