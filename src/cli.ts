@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
 import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
@@ -13,6 +14,7 @@ export interface ParsedCliArgs {
   version: boolean;
   execute: boolean;
   strict: boolean;
+  allowParentOrg: boolean;
   path?: string;
   port?: number;
   sector?: string;
@@ -35,6 +37,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     version: false,
     execute: false,
     strict: false,
+    allowParentOrg: false,
   };
 
   let commandSet = false;
@@ -50,6 +53,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.execute = true;
     } else if (token === "--strict") {
       parsed.strict = true;
+    } else if (token === "--allow-parent-org") {
+      parsed.allowParentOrg = true;
     } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -110,6 +115,7 @@ export function formatHelpText(): string {
     "  --out <dir>        Output directory for `forge`",
     "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
     "  --strict           Require multi-node MCP mesh validation in `mesh`",
+    "  --allow-parent-org Opt in to sibling org repo discovery in parent directory for `mesh`/`forge`",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
     "  --help, -h         Show this help message",
@@ -136,8 +142,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   const ctx: ToolContext = {
-    cwd: args.path ? args.path : io.cwd,
+    cwd: args.path ? resolve(io.cwd, args.path) : io.cwd,
     backend: createRuntimeBackend(),
+    allowParentOrgDiscovery: args.allowParentOrg,
   };
 
   if (args.command === "mcp") {
@@ -168,14 +175,21 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   const toolArgs: Record<string, unknown> = {};
-  if (args.path) toolArgs.path = args.path;
+  if (args.path) toolArgs.path = ctx.cwd;
   if (args.sector) toolArgs.sector = args.sector;
   if (args.query) toolArgs.query = args.query;
   if (args.brand) toolArgs.brand = args.brand;
   if (args.out) toolArgs.out = args.out;
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;
-  const result = await tool.execute(toolArgs, ctx);
+
+  let result;
+  try {
+    result = await tool.execute(toolArgs, ctx);
+  } catch (err) {
+    io.stderr(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
 
   if (args.json) {
     io.stdout(JSON.stringify(result, null, 2));

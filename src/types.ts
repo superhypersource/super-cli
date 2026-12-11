@@ -58,6 +58,7 @@ export interface ToolJsonSchema {
 export interface ToolContext {
   cwd: string;
   backend: RuntimeBackend;
+  allowParentOrgDiscovery?: boolean;
 }
 
 export interface ToolExecutionResult {

@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { executeCoreTool, findToolByName } from "../core/tools.ts";
+import { executeCoreTool, findToolByName, PathContainmentError } from "../core/tools.ts";
 import { handleMcpMessage } from "../mcp/server.ts";
 import type { ToolContext } from "../types.ts";
 import { renderMissionControlHtml } from "./dashboard.ts";
@@ -45,6 +45,14 @@ export function createUiServer(ctx: ToolContext): Server {
         const result = await executeCoreTool(toolName, args, ctx);
         sendJson(res, 200, result);
       } catch (err) {
+        if (err instanceof PathContainmentError) {
+          sendJson(res, 400, {
+            ok: false,
+            code: err.code,
+            error: err.message,
+          });
+          return;
+        }
         sendJson(res, 400, {
           ok: false,
           error: err instanceof Error ? err.message : "Invalid request",

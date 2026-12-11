@@ -130,9 +130,27 @@ test("CLI forge and verify commands emit valid JSON reports in standalone and mu
       seedRepoFixture(devstackDir, { mcpEntry: "src/mcp.js" }),
     ]);
 
+    // By default, forge stays contained inside cliRepoDir and does not traverse to dirname(cwd).
+    const containedOut: string[] = [];
+    const containedCode = await runCli(
+      ["forge", "--sector", "healthcare", "--brand", "CarePlus", "--json"],
+      {
+        cwd: cliRepoDir,
+        stdout: (line) => containedOut.push(line),
+        stderr: () => {},
+      },
+    );
+    assert.equal(containedCode, 0);
+    const containedPayload = JSON.parse(containedOut.join("\n"));
+    assert.equal(containedPayload.ok, true);
+    assert.equal(containedPayload.data.verification.doctor.healthy, true);
+    assert.equal(containedPayload.data.verification.mesh.mode, "standalone");
+    assert.equal(containedPayload.data.verification.mesh.mcpReadyCount, 1);
+
+    // With explicit trusted CLI opt-in (--allow-parent-org), forge discovers sibling devstack-box.
     const multiOut: string[] = [];
     const multiCode = await runCli(
-      ["forge", "--sector", "healthcare", "--brand", "CarePlus", "--json"],
+      ["forge", "--sector", "healthcare", "--brand", "CarePlus", "--allow-parent-org", "--json"],
       {
         cwd: cliRepoDir,
         stdout: (line) => multiOut.push(line),

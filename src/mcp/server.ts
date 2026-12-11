@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
-import { CORE_TOOLS, executeCoreTool, findToolByName } from "../core/tools.ts";
+import { CORE_TOOLS, executeCoreTool, findToolByName, PathContainmentError } from "../core/tools.ts";
 import type {
   JsonRpcId,
   JsonRpcRequest,
@@ -85,16 +85,27 @@ export async function handleMcpMessage(
           ? (rawArgs as Record<string, unknown>)
           : {};
 
-      const result = await executeCoreTool(toolName, toolArgs, ctx);
-      return okResponse(id, {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-        isError: !result.ok,
-      });
+      try {
+        const result = await executeCoreTool(toolName, toolArgs, ctx);
+        return okResponse(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+          isError: !result.ok,
+        });
+      } catch (err) {
+        if (err instanceof PathContainmentError) {
+          return errorResponse(id, -32602, err.message, { code: err.code });
+        }
+        return errorResponse(
+          id,
+          -32603,
+          err instanceof Error ? err.message : "Tool execution failed",
+        );
+      }
     }
 
     case "resources/list":
