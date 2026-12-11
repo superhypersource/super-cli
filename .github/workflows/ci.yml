@@ -1,16 +1,23 @@
 name: CI
 
 on:
-  pull_request:
   push:
+    branches: [main]
+  pull_request:
     branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  verify:
+  test:
+    name: Node.js typecheck, tests & CLI smoke checks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -28,4 +35,10 @@ jobs:
         run: npm run typecheck
 
       - name: Run unit tests
-        run: npm test
+        run: node --test tests/*.test.ts
+
+      - name: CLI help smoke check
+        run: node src/cli.ts --help
+
+      - name: CLI doctor smoke check
+        run: node src/cli.ts doctor --json

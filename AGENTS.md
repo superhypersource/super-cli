@@ -19,9 +19,11 @@ Instructions for AI coding agents and human contributors working in `super-cli`.
 5. **Open Design (`/design`):**
    - Visual assets live in `design/` as SVG or `.penpot` files under **CC-BY-SA 4.0**.
 
-## Verification Commands
+## Verification Commands (matches `.github/workflows/ci.yml`)
 
-```powershell
+```bash
+npm ci
+npm run typecheck
 node --test tests/*.test.ts
 node src/cli.ts --help
 node src/cli.ts doctor --json
