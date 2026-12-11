@@ -1,4 +1,5 @@
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
+import { CORE_TOOLS } from "../core/tools.ts";
 
 function escapeHtml(input: string): string {
   return input
@@ -14,6 +15,19 @@ function escapeHtml(input: string): string {
 export function renderMissionControlHtml(defaultWorkspace: string): string {
   const safeWorkspace = escapeHtml(defaultWorkspace);
   const safeTitle = escapeHtml(`${CLI_NAME} v${CLI_VERSION}`);
+  const toolCount = CORE_TOOLS.length;
+  const defaultCmd = CORE_TOOLS[0]?.cliCommand ?? "status";
+  const cliButtonsHtml = CORE_TOOLS.map(
+    (tool, index) =>
+      `<button type="button" class="seg-btn${index === 0 ? " active" : ""}" data-cmd="${escapeHtml(tool.cliCommand)}">${escapeHtml(tool.cliCommand)}</button>`,
+  ).join("\n              ");
+  const mcpOptionsHtml = CORE_TOOLS.map(
+    (tool) => `<option value="${escapeHtml(tool.name)}">${escapeHtml(tool.name)}</option>`,
+  ).join("\n              ");
+  const cliToMcpMapJson = JSON.stringify(
+    Object.fromEntries(CORE_TOOLS.map((tool) => [tool.cliCommand, tool.name])),
+  ).replaceAll("<", "\\u003c");
+  const defaultCmdJson = JSON.stringify(defaultCmd).replaceAll("<", "\\u003c");
 
   return `<!DOCTYPE html>
 <html lang="en" class="dark">
@@ -368,11 +382,12 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     }
 
     .console-bar {
-      height: 40px;
-      padding: 0 12px;
+      min-height: 40px;
+      padding: 6px 12px;
       background: var(--bg-elevated);
       border-bottom: 1px solid var(--border);
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -531,7 +546,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
           </div>
           <div class="metric-tile">
             <div class="metric-label">Tool Parity</div>
-            <div class="metric-val" style="color: var(--emerald)">3/3 SYNCED</div>
+            <div class="metric-val" style="color: var(--emerald)">${toolCount}/${toolCount} SYNCED</div>
           </div>
         </div>
       </article>
@@ -575,9 +590,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
           <span style="font-weight: 600;">CLI Command Runner</span>
           <div style="display: flex; align-items: center; gap: 8px;">
             <div class="seg-group">
-              <button type="button" class="seg-btn active" data-cmd="status">status</button>
-              <button type="button" class="seg-btn" data-cmd="doctor">doctor</button>
-              <button type="button" class="seg-btn" data-cmd="scan">scan</button>
+              ${cliButtonsHtml}
             </div>
             <button id="json-toggle" type="button" class="btn-secondary mono">--json</button>
           </div>
@@ -592,9 +605,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
           <span style="font-weight: 600;">MCP JSON-RPC 2.0 Inspector</span>
           <div style="display: flex; align-items: center; gap: 8px;">
             <select id="mcp-tool-select" class="mcp-select" aria-label="Select MCP tool">
-              <option value="super_status">super_status</option>
-              <option value="super_doctor">super_doctor</option>
-              <option value="super_secret_scan">super_secret_scan</option>
+              ${mcpOptionsHtml}
             </select>
             <button id="send-mcp-btn" type="button" class="btn-primary" style="height: 28px;">Send tools/call</button>
           </div>
@@ -620,7 +631,8 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
   </main>
 
   <script>
-    let activeCmd = 'status';
+    const CLI_TO_MCP = ${cliToMcpMapJson};
+    let activeCmd = ${defaultCmdJson};
     let jsonMode = false;
 
     const workspaceEl = document.getElementById('workspace-path');
@@ -631,6 +643,25 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
 
     function getWorkspace() {
       return workspaceEl.value.trim();
+    }
+
+    function getDefaultToolArgs(toolName) {
+      const path = getWorkspace();
+      if (toolName === 'super_status') {
+        return {};
+      }
+      if (toolName === 'super_mesh') {
+        return path ? { path, strict: false } : { strict: false };
+      }
+      if (toolName === 'super_verify') {
+        return path ? { path } : {};
+      }
+      if (toolName === 'super_forge') {
+        return path
+          ? { sector: 'retail', path, execute: false }
+          : { sector: 'retail', execute: false };
+      }
+      return path ? { path } : {};
     }
 
     function localFallbackRun(tool, args) {
@@ -667,16 +698,79 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
           }
         };
       }
+      if (tool === 'super_secret_scan') {
+        return {
+          ok: true,
+          summary: 'Secret scan passed (20 files scanned, 0 findings)',
+          data: {
+            targetDir: ws,
+            backend: 'pages-demo',
+            filesScanned: 20,
+            findings: [],
+            passed: true
+          }
+        };
+      }
+      if (tool === 'super_mesh') {
+        const nodes = [
+          { name: 'super-cli', path: ws, mcpReady: true, manifestoReady: true },
+          { name: 'hypergit', path: ws + '/../hypergit', mcpReady: true, manifestoReady: true },
+          { name: 'repostitch', path: ws + '/../repostitch', mcpReady: true, manifestoReady: true },
+          { name: 'devstack-box', path: ws + '/../devstack-box', mcpReady: true, manifestoReady: true }
+        ];
+        return {
+          ok: true,
+          summary: 'Neural Mesh [multi-node]: 4 nodes discovered in ' + ws + ' (4 MCP/bridge-ready, 4 Manifesto-ready)',
+          data: {
+            orgRoot: ws,
+            mode: 'multi-node',
+            strict: Boolean(args && args.strict),
+            nodeCount: nodes.length,
+            mcpReadyCount: nodes.length,
+            manifestoReadyCount: nodes.length,
+            nodes,
+            nextActions: []
+          }
+        };
+      }
+      if (tool === 'super_verify') {
+        const doctor = localFallbackRun('super_doctor', { path: ws });
+        const secretScan = localFallbackRun('super_secret_scan', { path: ws });
+        const mesh = localFallbackRun('super_mesh', { path: ws });
+        return {
+          ok: true,
+          summary: 'Verify PASSED: ' + doctor.summary + ' | ' + secretScan.summary + ' | ' + mesh.summary,
+          data: {
+            targetDir: ws,
+            doctor: doctor.data,
+            secretScan: secretScan.data,
+            mesh: mesh.data
+          }
+        };
+      }
+      if (tool === 'super_forge') {
+        const sector = (args && args.sector) || 'retail';
+        const verify = localFallbackRun('super_verify', { path: ws });
+        return {
+          ok: true,
+          summary: 'Forge [dry-run] (' + sector + ') -> ' + verify.summary,
+          data: {
+            mode: 'dry-run',
+            sector: { id: sector },
+            orgRoot: ws,
+            stages: {
+              discover: { executed: false },
+              assemble: { executed: false },
+              containerize: { executed: false }
+            },
+            verification: verify.data
+          }
+        };
+      }
       return {
         ok: true,
-        summary: 'Secret scan passed (20 files scanned, 0 findings)',
-        data: {
-          targetDir: ws,
-          backend: 'pages-demo',
-          filesScanned: 20,
-          findings: [],
-          passed: true
-        }
+        summary: tool + ' completed in pages-demo mode',
+        data: { tool, targetDir: ws, backend: 'pages-demo', arguments: args || {} }
       };
     }
 
@@ -748,24 +842,26 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     }
 
     async function runCliTab() {
-      const toolMap = { status: 'super_status', doctor: 'super_doctor', scan: 'super_secret_scan' };
-      const path = getWorkspace();
-      const args = activeCmd === 'status' ? {} : (path ? { path } : {});
-      const result = await runTool(toolMap[activeCmd], args);
+      const toolName = CLI_TO_MCP[activeCmd];
+      if (!toolName) {
+        cliOutputEl.textContent = 'Unknown CLI command: ' + activeCmd;
+        return;
+      }
+      const args = getDefaultToolArgs(toolName);
+      const result = await runTool(toolName, args);
       const header = '$ super ' + activeCmd + (jsonMode ? ' --json' : '') + '\\n\\n';
       cliOutputEl.textContent = header + (jsonMode ? JSON.stringify(result, null, 2) : result.summary + '\\n\\n' + JSON.stringify(result.data, null, 2));
     }
 
     function updateMcpEditor() {
       const tool = mcpSelectEl.value;
-      const path = getWorkspace();
       const payload = {
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/call',
         params: {
           name: tool,
-          arguments: tool === 'super_status' ? {} : (path ? { path } : {})
+          arguments: getDefaultToolArgs(tool)
         }
       };
       mcpReqEl.value = JSON.stringify(payload, null, 2);
