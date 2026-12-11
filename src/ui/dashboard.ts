@@ -49,7 +49,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       --rose-soft: rgba(251, 113, 133, 0.12);
       --text: #f8fafc;
       --text-secondary: #94a3b8;
-      --text-muted: #64748b;
+      --text-muted: #7a8ca4;
       --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
@@ -77,6 +77,49 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       cursor: pointer;
       border: none;
       background: none;
+    }
+
+    .skip-link {
+      position: fixed;
+      top: 8px;
+      left: 16px;
+      z-index: 100;
+      padding: 8px 14px;
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      color: var(--text);
+      border: 1px solid var(--cyan);
+      font-weight: 600;
+      font-size: 12px;
+      text-decoration: none;
+      transform: translateY(-200%);
+    }
+
+    .skip-link:focus,
+    .skip-link:focus-visible {
+      transform: translateY(0);
+    }
+
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 5px var(--bg-void);
+    }
+
+    @supports not selector(:focus-visible) {
+      a:focus,
+      button:focus,
+      input:focus,
+      select:focus,
+      textarea:focus {
+        outline: 2px solid var(--cyan);
+        outline-offset: 2px;
+        box-shadow: 0 0 0 5px var(--bg-void);
+      }
     }
 
     .mono {
@@ -123,6 +166,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     }
 
     .brand-title {
+      margin: 0;
       font-weight: 600;
       font-size: 15px;
       letter-spacing: -0.02em;
@@ -185,7 +229,6 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       border: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       transition: border-color 0.15s ease;
     }
 
@@ -278,10 +321,17 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     }
 
     .card-title {
+      margin: 0;
       display: flex;
       align-items: center;
       gap: 7px;
       font-size: 14px;
+      font-weight: 600;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 13px;
       font-weight: 600;
     }
 
@@ -450,7 +500,6 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       font-family: var(--font-mono);
       font-size: 12px;
       line-height: 1.5;
-      outline: none;
     }
 
     .mcp-editor:focus {
@@ -466,7 +515,6 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       color: var(--cyan);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
     }
 
     @media (max-width: 1024px) {
@@ -481,39 +529,40 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="topbar">
     <div class="brand">
-      <span class="monogram">S&gt;_</span>
-      <span class="brand-title">Super CLI</span>
+      <span class="monogram" aria-hidden="true">S&gt;_</span>
+      <h1 class="brand-title">Super CLI</h1>
       <span class="pill">v${CLI_VERSION}</span>
       <span class="pill pill-emerald">
-        <span class="dot-pulse"></span>
+        <span class="dot-pulse" aria-hidden="true"></span>
         MCP stdio: ready
       </span>
     </div>
 
     <div class="workspace-wrap">
-      <svg class="workspace-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+      <svg class="workspace-icon" aria-hidden="true" focusable="false" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
         <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
       </svg>
       <input id="workspace-path" class="workspace-input" type="text" aria-label="Workspace path" value="${safeWorkspace}" />
     </div>
 
-    <div class="topbar-actions">
+    <nav class="topbar-actions" aria-label="Dashboard actions">
       <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill" style="text-decoration:none;">GitHub</a>
       <span id="backend-pill" class="pill pill-cyan">phase1-ts</span>
       <button id="run-all-btn" type="button" class="btn-primary">
-        <span>▶</span>
+        <span aria-hidden="true">▶</span>
         <span>Run All Checks</span>
       </button>
-    </div>
+    </nav>
   </header>
 
-  <main class="main">
+  <main id="main-content" class="main" tabindex="-1">
     <section class="bento-grid">
       <article class="card">
         <div class="card-head">
-          <span class="card-title">Runtime Status</span>
+          <h2 class="card-title">Runtime Status</h2>
           <span class="pill pill-cyan">super_status</span>
         </div>
         <div class="metric-grid">
@@ -538,15 +587,15 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
 
       <article class="card">
         <div class="card-head">
-          <span class="card-title">Manifesto Doctor</span>
-          <span id="doctor-badge" class="pill pill-emerald">Checking…</span>
+          <h2 class="card-title">Manifesto Doctor</h2>
+          <span id="doctor-badge" class="pill pill-emerald" role="status" aria-live="polite" aria-atomic="true">Checking…</span>
         </div>
         <div id="doctor-list" class="check-list"></div>
       </article>
 
       <article class="card">
         <div class="card-head">
-          <span class="card-title">Secret Scanner</span>
+          <h2 class="card-title">Secret Scanner</h2>
           <span class="pill pill-cyan">super_secret_scan</span>
         </div>
         <div class="metric-grid">
@@ -559,7 +608,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
             <div id="scan-findings-count" class="metric-val">—</div>
           </div>
         </div>
-        <div id="scan-banner" class="scan-banner">
+        <div id="scan-banner" class="scan-banner" role="status" aria-live="polite" aria-atomic="true">
           <div>
             <div id="scan-status-title" style="font-weight: 600; font-size: 13px;">Ready</div>
             <div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">Run scan to inspect directory</div>
@@ -572,24 +621,24 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     <section class="console-grid">
       <div class="console-panel">
         <div class="console-bar">
-          <span style="font-weight: 600;">CLI Command Runner</span>
+          <h2 class="panel-title">CLI Command Runner</h2>
           <div style="display: flex; align-items: center; gap: 8px;">
-            <div class="seg-group">
-              <button type="button" class="seg-btn active" data-cmd="status">status</button>
-              <button type="button" class="seg-btn" data-cmd="doctor">doctor</button>
-              <button type="button" class="seg-btn" data-cmd="scan">scan</button>
+            <div class="seg-group" role="tablist" aria-label="CLI commands">
+              <button type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="cli-output" tabindex="0" data-cmd="status">status</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="cli-output" tabindex="-1" data-cmd="doctor">doctor</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="cli-output" tabindex="-1" data-cmd="scan">scan</button>
             </div>
-            <button id="json-toggle" type="button" class="btn-secondary mono">--json</button>
+            <button id="json-toggle" type="button" class="btn-secondary mono" aria-pressed="false">--json</button>
           </div>
         </div>
         <div class="terminal-box">
-          <pre id="cli-output" class="pre-out">Loading...</pre>
+          <pre id="cli-output" class="pre-out" role="status" aria-live="polite">Loading...</pre>
         </div>
       </div>
 
       <div class="console-panel">
         <div class="console-bar">
-          <span style="font-weight: 600;">MCP JSON-RPC 2.0 Inspector</span>
+          <h2 class="panel-title">MCP JSON-RPC 2.0 Inspector</h2>
           <div style="display: flex; align-items: center; gap: 8px;">
             <select id="mcp-tool-select" class="mcp-select" aria-label="Select MCP tool">
               <option value="super_status">super_status</option>
@@ -602,7 +651,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
         <div class="mcp-split">
           <div class="mcp-pane">
             <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-secondary);">
-              <span>REQUEST PAYLOAD</span>
+              <label for="mcp-req">REQUEST PAYLOAD</label>
               <span class="mono" style="color: var(--cyan);">jsonrpc: "2.0"</span>
             </div>
             <textarea id="mcp-req" class="mcp-editor" spellcheck="false"></textarea>
@@ -612,7 +661,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
               <span>RESPONSE</span>
               <span id="mcp-latency" class="mono" style="color: var(--emerald);">—</span>
             </div>
-            <pre id="mcp-res" class="pre-out mcp-editor" style="overflow: auto;"></pre>
+            <pre id="mcp-res" class="pre-out mcp-editor" role="status" aria-live="polite" style="overflow: auto;"></pre>
           </div>
         </div>
       </div>
@@ -733,12 +782,16 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
         const pill = document.getElementById('scan-pill');
         if (scanRes.ok) {
           banner.className = 'scan-banner';
+          banner.setAttribute('role', 'status');
+          banner.setAttribute('aria-live', 'polite');
           document.getElementById('scan-status-title').textContent = '0 findings';
           document.getElementById('scan-status-sub').textContent = 'No leaked tokens or .env secrets detected';
           pill.className = 'pill pill-emerald';
           pill.textContent = 'CLEAN';
         } else {
           banner.className = 'scan-banner flagged';
+          banner.setAttribute('role', 'alert');
+          banner.setAttribute('aria-live', 'assertive');
           document.getElementById('scan-status-title').textContent = findings.length + ' finding(s) flagged';
           document.getElementById('scan-status-sub').textContent = findings[0].file + ':' + findings[0].line + ' (' + findings[0].rule + ')';
           pill.className = 'pill pill-rose';
@@ -807,17 +860,40 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       mcpResEl.textContent = JSON.stringify(json, null, 2);
     }
 
-    document.querySelectorAll('[data-cmd]').forEach((btn) => {
+    const cmdTabs = Array.from(document.querySelectorAll('[data-cmd]'));
+    function selectCmdTab(btn, shouldFocus) {
+      activeCmd = btn.getAttribute('data-cmd');
+      cmdTabs.forEach((b) => {
+        const isSelected = b === btn;
+        b.classList.toggle('active', isSelected);
+        b.setAttribute('aria-selected', String(isSelected));
+        b.setAttribute('tabindex', isSelected ? '0' : '-1');
+      });
+      if (shouldFocus) btn.focus();
+      void runCliTab();
+    }
+
+    cmdTabs.forEach((btn, idx) => {
       btn.addEventListener('click', () => {
-        activeCmd = btn.getAttribute('data-cmd');
-        document.querySelectorAll('[data-cmd]').forEach((b) => b.classList.toggle('active', b === btn));
-        void runCliTab();
+        selectCmdTab(btn, false);
+      });
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+          e.preventDefault();
+          let nextIdx = idx;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % cmdTabs.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + cmdTabs.length) % cmdTabs.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = cmdTabs.length - 1;
+          selectCmdTab(cmdTabs[nextIdx], true);
+        }
       });
     });
 
     document.getElementById('json-toggle').addEventListener('click', (e) => {
       jsonMode = !jsonMode;
       e.currentTarget.classList.toggle('active', jsonMode);
+      e.currentTarget.setAttribute('aria-pressed', String(jsonMode));
       void runCliTab();
     });
 
