@@ -179,18 +179,28 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     .workspace-input {
       width: 100%;
       height: 32px;
-      padding: 0 10px 0 30px;
+      padding: 0 110px 0 30px;
       border-radius: 6px;
       background: var(--bg-elevated);
       border: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: 12px;
       outline: none;
-      transition: border-color 0.15s ease;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
 
     .workspace-input:focus {
       border-color: var(--emerald);
+    }
+
+    .workspace-input.is-error {
+      border-color: rgba(251, 113, 133, 0.65);
+      box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.22);
+    }
+
+    .workspace-input.is-error:focus {
+      border-color: var(--rose);
+      box-shadow: 0 0 0 2px rgba(251, 113, 133, 0.28);
     }
 
     .workspace-icon {
@@ -198,6 +208,20 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       left: 9px;
       color: var(--text-muted);
       pointer-events: none;
+      transition: color 0.15s ease;
+    }
+
+    .workspace-icon.is-error {
+      color: var(--rose);
+    }
+
+    .workspace-hint {
+      position: absolute;
+      right: 10px;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      pointer-events: none;
+      user-select: none;
     }
 
     .topbar-actions {
@@ -220,8 +244,13 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       transition: filter 0.15s ease;
     }
 
-    .btn-primary:hover {
+    .btn-primary:hover:not(:disabled) {
       filter: brightness(1.08);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
     }
 
     .btn-secondary {
@@ -348,6 +377,132 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     .scan-banner.flagged {
       border-color: rgba(251, 113, 133, 0.45);
       background: var(--rose-soft);
+    }
+
+    .scan-banner.error-banner {
+      border-color: rgba(251, 113, 133, 0.48);
+      background: rgba(136, 19, 55, 0.24);
+      flex-direction: column;
+      align-items: stretch;
+      gap: 7px;
+    }
+
+    .error-banner-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .error-banner-title-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .error-title {
+      font-weight: 600;
+      font-size: 12.5px;
+      color: #fda4af;
+    }
+
+    .error-detail {
+      font-size: 11px;
+      color: rgba(254, 205, 211, 0.8);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .error-panel {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(251, 113, 133, 0.45);
+      background: rgba(136, 19, 55, 0.22);
+    }
+
+    .error-panel-body {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+    }
+
+    .error-panel-icon {
+      color: var(--rose);
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .error-panel-msg {
+      margin: 4px 0 0;
+      font-size: 11.5px;
+      color: rgba(254, 205, 211, 0.78);
+      line-height: 1.45;
+      word-break: break-word;
+    }
+
+    .error-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+
+    .btn-inline {
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-inline-retry {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    .btn-inline-retry:hover {
+      border-color: var(--text-secondary);
+    }
+
+    .btn-inline-reset {
+      background: rgba(251, 113, 133, 0.15);
+      border: 1px solid rgba(251, 113, 133, 0.42);
+      color: #fda4af;
+    }
+
+    .btn-inline-reset:hover {
+      background: rgba(251, 113, 133, 0.25);
+    }
+
+    .cli-cmd-line {
+      color: var(--text);
+    }
+
+    .cli-prompt {
+      color: var(--emerald);
+    }
+
+    .cli-error-line {
+      color: var(--rose);
+      margin-top: 10px;
+      display: block;
+    }
+
+    .cli-exit-line {
+      color: var(--text-muted);
+      margin-top: 4px;
+      display: block;
     }
 
     /* Split Console */
@@ -493,18 +648,19 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     </div>
 
     <div class="workspace-wrap">
-      <svg class="workspace-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+      <svg id="workspace-icon" class="workspace-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
         <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
       </svg>
       <input id="workspace-path" class="workspace-input" type="text" aria-label="Workspace path" value="${safeWorkspace}" />
+      <span class="workspace-hint">Press Enter to run</span>
     </div>
 
     <div class="topbar-actions">
       <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill" style="text-decoration:none;">GitHub</a>
       <span id="backend-pill" class="pill pill-cyan">phase1-ts</span>
       <button id="run-all-btn" type="button" class="btn-primary">
-        <span>▶</span>
-        <span>Run All Checks</span>
+        <span id="run-all-icon">▶</span>
+        <span id="run-all-label">Run All Checks</span>
       </button>
     </div>
   </header>
@@ -622,15 +778,41 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
   <script>
     let activeCmd = 'status';
     let jsonMode = false;
+    let isRunningAll = false;
 
+    const isDemoMode = new URLSearchParams(window.location.search).get('demo') === '1';
     const workspaceEl = document.getElementById('workspace-path');
+    const workspaceIconEl = document.getElementById('workspace-icon');
+    const defaultWorkspace = workspaceEl.value;
+    const runAllBtn = document.getElementById('run-all-btn');
+    const runAllIconEl = document.getElementById('run-all-icon');
+    const runAllLabelEl = document.getElementById('run-all-label');
     const cliOutputEl = document.getElementById('cli-output');
     const mcpSelectEl = document.getElementById('mcp-tool-select');
     const mcpReqEl = document.getElementById('mcp-req');
     const mcpResEl = document.getElementById('mcp-res');
+    const mcpLatencyEl = document.getElementById('mcp-latency');
+
+    function escapeClientHtml(input) {
+      return String(input)
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;');
+    }
 
     function getWorkspace() {
       return workspaceEl.value.trim();
+    }
+
+    function setWorkspaceErrorState(hasError) {
+      workspaceEl.classList.toggle('is-error', hasError);
+      workspaceIconEl.classList.toggle('is-error', hasError);
+      if (hasError) {
+        workspaceEl.setAttribute('aria-invalid', 'true');
+      } else {
+        workspaceEl.removeAttribute('aria-invalid');
+      }
     }
 
     function localFallbackRun(tool, args) {
@@ -681,16 +863,128 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     }
 
     async function runTool(tool, args) {
+      if (isDemoMode) {
+        return localFallbackRun(tool, args);
+      }
       try {
         const res = await fetch('/api/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ tool, arguments: args })
         });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return await res.json();
-      } catch {
-        return localFallbackRun(tool, args);
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) {
+          const message =
+            (payload && typeof payload.error === 'string' && payload.error) ||
+            ('Request failed with HTTP ' + res.status);
+          return { ok: false, error: message, status: res.status };
+        }
+        return payload;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to reach /api/run';
+        return { ok: false, error: message };
+      }
+    }
+
+    function wireRecoveryButtons(container) {
+      container.querySelectorAll('[data-action="retry"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          void runAllChecks();
+        });
+      });
+      container.querySelectorAll('[data-action="reset-path"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          void resetWorkspacePath();
+        });
+      });
+    }
+
+    async function resetWorkspacePath() {
+      workspaceEl.value = defaultWorkspace;
+      setWorkspaceErrorState(false);
+      await runAllChecks();
+    }
+
+    function renderDoctorError(errorMessage) {
+      const badge = document.getElementById('doctor-badge');
+      badge.textContent = 'Path error';
+      badge.className = 'pill pill-rose';
+
+      const list = document.getElementById('doctor-list');
+      list.className = '';
+      const heading = errorMessage.startsWith('Directory not found')
+        ? 'Directory not found'
+        : 'Doctor check failed';
+      list.innerHTML =
+        '<div class="error-panel" role="alert">' +
+          '<div class="error-panel-body">' +
+            '<span class="error-panel-icon">' +
+              '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+                '<circle cx="12" cy="12" r="9"></circle>' +
+                '<line x1="12" y1="8" x2="12" y2="12"></line>' +
+                '<line x1="12" y1="16" x2="12.01" y2="16"></line>' +
+              '</svg>' +
+            '</span>' +
+            '<div>' +
+              '<div class="error-title">' + escapeClientHtml(heading) + '</div>' +
+              '<p class="error-panel-msg">' + escapeClientHtml(errorMessage) + '</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="error-actions">' +
+            '<button type="button" class="btn-inline btn-inline-retry" data-action="retry">Retry</button>' +
+            '<button type="button" class="btn-inline btn-inline-reset" data-action="reset-path">Reset Path</button>' +
+          '</div>' +
+        '</div>';
+      wireRecoveryButtons(list);
+    }
+
+    function renderScanError(errorMessage) {
+      document.getElementById('scan-files').textContent = '—';
+      document.getElementById('scan-findings-count').textContent = '—';
+      const banner = document.getElementById('scan-banner');
+      banner.className = 'scan-banner error-banner';
+      banner.setAttribute('role', 'alert');
+      banner.innerHTML =
+        '<div class="error-banner-head">' +
+          '<div class="error-banner-title-group">' +
+            '<span id="scan-pill" class="pill pill-rose">ERROR</span>' +
+            '<span id="scan-status-title" class="error-title">Scan failed</span>' +
+          '</div>' +
+          '<div class="error-actions">' +
+            '<button type="button" class="btn-inline btn-inline-retry" data-action="retry">Retry</button>' +
+            '<button type="button" class="btn-inline btn-inline-reset" data-action="reset-path">Reset Path</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="scan-status-sub" class="error-detail mono" title="' + escapeClientHtml(errorMessage) + '">' +
+          escapeClientHtml(errorMessage) +
+        '</div>';
+      wireRecoveryButtons(banner);
+    }
+
+    function renderScanSuccess(scanRes) {
+      const findings = scanRes.data.findings || [];
+      document.getElementById('scan-files').textContent = scanRes.data.filesScanned + ' files';
+      document.getElementById('scan-findings-count').textContent = String(findings.length);
+      const banner = document.getElementById('scan-banner');
+      banner.removeAttribute('role');
+      if (scanRes.ok) {
+        banner.className = 'scan-banner';
+        banner.innerHTML =
+          '<div>' +
+            '<div id="scan-status-title" style="font-weight: 600; font-size: 13px;">0 findings</div>' +
+            '<div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">No leaked tokens or .env secrets detected</div>' +
+          '</div>' +
+          '<span id="scan-pill" class="pill pill-emerald">CLEAN</span>';
+      } else {
+        banner.className = 'scan-banner flagged';
+        const first = findings[0];
+        const detail = first ? (first.file + ':' + first.line + ' (' + first.rule + ')') : 'Secrets detected';
+        banner.innerHTML =
+          '<div>' +
+            '<div id="scan-status-title" style="font-weight: 600; font-size: 13px;">' + findings.length + ' finding(s) flagged</div>' +
+            '<div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">' + escapeClientHtml(detail) + '</div>' +
+          '</div>' +
+          '<span id="scan-pill" class="pill pill-rose">ALERT</span>';
       }
     }
 
@@ -702,14 +996,19 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
         runTool('super_secret_scan', path ? { path } : {})
       ]);
 
-      if (statusRes.data) {
+      if (statusRes && statusRes.data) {
         document.getElementById('stat-node').textContent = statusRes.data.nodeVersion;
         document.getElementById('stat-platform').textContent = statusRes.data.platform + '-' + statusRes.data.arch;
         document.getElementById('stat-backend').textContent = statusRes.data.backend;
         document.getElementById('backend-pill').textContent = statusRes.data.backend;
       }
 
-      if (doctorRes.data) {
+      const hasPathError = Boolean((doctorRes && doctorRes.error) || (scanRes && scanRes.error));
+      setWorkspaceErrorState(hasPathError);
+
+      if (doctorRes && doctorRes.error) {
+        renderDoctorError(doctorRes.error);
+      } else if (doctorRes && doctorRes.data) {
         const checks = doctorRes.data.checks || [];
         const passed = checks.filter((c) => c.ok).length;
         const badge = document.getElementById('doctor-badge');
@@ -717,33 +1016,19 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
         badge.className = 'pill ' + (doctorRes.ok ? 'pill-emerald' : 'pill-rose');
 
         const list = document.getElementById('doctor-list');
+        list.className = 'check-list';
         list.innerHTML = checks.map((c) => (
           '<div class="check-row">' +
-            '<span class="mono" style="color:' + (c.ok ? 'var(--emerald)' : 'var(--rose)') + '">' + (c.ok ? '✓ ' : '✕ ') + c.name + '</span>' +
-            '<span class="mono" style="color:var(--text-secondary)">' + c.detail + '</span>' +
+            '<span class="mono" style="color:' + (c.ok ? 'var(--emerald)' : 'var(--rose)') + '">' + (c.ok ? '✓ ' : '✕ ') + escapeClientHtml(c.name) + '</span>' +
+            '<span class="mono" style="color:var(--text-secondary)">' + escapeClientHtml(c.detail) + '</span>' +
           '</div>'
         )).join('');
       }
 
-      if (scanRes.data) {
-        const findings = scanRes.data.findings || [];
-        document.getElementById('scan-files').textContent = scanRes.data.filesScanned + ' files';
-        document.getElementById('scan-findings-count').textContent = String(findings.length);
-        const banner = document.getElementById('scan-banner');
-        const pill = document.getElementById('scan-pill');
-        if (scanRes.ok) {
-          banner.className = 'scan-banner';
-          document.getElementById('scan-status-title').textContent = '0 findings';
-          document.getElementById('scan-status-sub').textContent = 'No leaked tokens or .env secrets detected';
-          pill.className = 'pill pill-emerald';
-          pill.textContent = 'CLEAN';
-        } else {
-          banner.className = 'scan-banner flagged';
-          document.getElementById('scan-status-title').textContent = findings.length + ' finding(s) flagged';
-          document.getElementById('scan-status-sub').textContent = findings[0].file + ':' + findings[0].line + ' (' + findings[0].rule + ')';
-          pill.className = 'pill pill-rose';
-          pill.textContent = 'ALERT';
-        }
+      if (scanRes && scanRes.error) {
+        renderScanError(scanRes.error);
+      } else if (scanRes && scanRes.data) {
+        renderScanSuccess(scanRes);
       }
     }
 
@@ -752,8 +1037,25 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       const path = getWorkspace();
       const args = activeCmd === 'status' ? {} : (path ? { path } : {});
       const result = await runTool(toolMap[activeCmd], args);
-      const header = '$ super ' + activeCmd + (jsonMode ? ' --json' : '') + '\\n\\n';
-      cliOutputEl.textContent = header + (jsonMode ? JSON.stringify(result, null, 2) : result.summary + '\\n\\n' + JSON.stringify(result.data, null, 2));
+      const pathArg = activeCmd !== 'status' && path ? (' --path ' + path) : '';
+      const cmdLine = 'super ' + activeCmd + pathArg + (jsonMode ? ' --json' : '');
+
+      if (result && result.error) {
+        if (jsonMode) {
+          cliOutputEl.textContent = '$ ' + cmdLine + '\\n\\n' + JSON.stringify({ ok: false, error: result.error }, null, 2);
+        } else {
+          cliOutputEl.innerHTML =
+            '<span class="cli-cmd-line"><span class="cli-prompt">$</span> ' + escapeClientHtml(cmdLine) + '</span>' +
+            '<span class="cli-error-line">Error: ' + escapeClientHtml(result.error) + '</span>' +
+            '<span class="cli-exit-line">Exit code: 1</span>';
+        }
+        return;
+      }
+
+      const header = '$ ' + cmdLine + '\\n\\n';
+      cliOutputEl.textContent = header + (jsonMode
+        ? JSON.stringify(result, null, 2)
+        : result.summary + '\\n\\n' + JSON.stringify(result.data, null, 2));
     }
 
     function updateMcpEditor() {
@@ -777,19 +1079,14 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       try {
         parsed = JSON.parse(mcpReqEl.value);
       } catch (err) {
+        mcpLatencyEl.className = 'pill pill-rose';
+        mcpLatencyEl.textContent = 'INVALID JSON';
         mcpResEl.textContent = 'Invalid JSON payload: ' + err.message;
         return;
       }
+
       let json;
-      try {
-        const res = await fetch('/api/mcp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(parsed)
-        });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        json = await res.json();
-      } catch {
+      if (isDemoMode) {
         const toolName = (parsed && parsed.params && parsed.params.name) || 'super_status';
         const toolArgs = (parsed && parsed.params && parsed.params.arguments) || {};
         const fallback = localFallbackRun(toolName, toolArgs);
@@ -801,10 +1098,70 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
             isError: !fallback.ok
           }
         };
+      } else {
+        try {
+          const res = await fetch('/api/mcp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(parsed)
+          });
+          const payload = await res.json().catch(() => null);
+          if (payload !== null) {
+            json = payload;
+          } else {
+            json = {
+              jsonrpc: '2.0',
+              id: (parsed && parsed.id) ?? null,
+              error: { code: -32603, message: 'HTTP ' + res.status }
+            };
+          }
+        } catch (err) {
+          json = {
+            jsonrpc: '2.0',
+            id: (parsed && parsed.id) ?? null,
+            error: {
+              code: -32603,
+              message: err instanceof Error ? err.message : 'Unable to reach /api/mcp'
+            }
+          };
+        }
       }
+
       const elapsed = (performance.now() - started).toFixed(1) + 'ms';
-      document.getElementById('mcp-latency').textContent = elapsed;
+      const isMcpError = Boolean(json && (json.error || (json.result && json.result.isError)));
+      if (isMcpError) {
+        mcpLatencyEl.className = 'pill pill-rose';
+        mcpLatencyEl.style.color = '';
+        mcpLatencyEl.textContent = 'ERROR · ' + elapsed;
+      } else {
+        mcpLatencyEl.className = 'mono';
+        mcpLatencyEl.style.color = 'var(--emerald)';
+        mcpLatencyEl.textContent = elapsed;
+      }
       mcpResEl.textContent = JSON.stringify(json, null, 2);
+    }
+
+    async function runAllChecks() {
+      if (isRunningAll) return;
+      isRunningAll = true;
+      runAllBtn.disabled = true;
+      runAllBtn.setAttribute('aria-busy', 'true');
+      runAllIconEl.textContent = '⟳';
+      runAllLabelEl.textContent = 'Running…';
+      try {
+        updateMcpEditor();
+        await Promise.all([
+          refreshOverview(),
+          runCliTab(),
+          sendMcp()
+        ]);
+      } finally {
+        isRunningAll = false;
+        runAllBtn.disabled = false;
+        runAllBtn.removeAttribute('aria-busy');
+        runAllIconEl.textContent = '▶';
+        runAllLabelEl.textContent = 'Run All Checks';
+      }
     }
 
     document.querySelectorAll('[data-cmd]').forEach((btn) => {
@@ -830,16 +1187,18 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       void sendMcp();
     });
 
-    document.getElementById('run-all-btn').addEventListener('click', async () => {
-      await refreshOverview();
-      await runCliTab();
-      await sendMcp();
+    workspaceEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void runAllChecks();
+      }
     });
 
-    updateMcpEditor();
-    void refreshOverview();
-    void runCliTab();
-    void sendMcp();
+    runAllBtn.addEventListener('click', () => {
+      void runAllChecks();
+    });
+
+    void runAllChecks();
   </script>
 </body>
 </html>`;

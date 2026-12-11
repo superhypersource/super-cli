@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { access, mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -214,6 +214,14 @@ export async function runForgePipeline(
   const targetOutDir = input.outDir ? resolve(input.outDir) : undefined;
 
   if (execute && targetOutDir) {
+    try {
+      await access(devstackCli);
+    } catch {
+      throw new Error(
+        `Missing devstack-box dependency at ${devstackCli}. Clone https://github.com/superhypersource/devstack-box as a sibling repository under ${input.orgRoot} or pass --path <orgRoot> pointing to the folder containing devstack-box.`,
+      );
+    }
+
     await mkdir(targetOutDir, { recursive: true });
     const manifestPath = resolve(targetOutDir, "repostitch.forge.json");
     await writeFile(

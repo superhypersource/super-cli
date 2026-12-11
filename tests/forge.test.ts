@@ -152,3 +152,26 @@ test("CLI forge and verify commands emit valid JSON reports in standalone and mu
     ]);
   }
 });
+
+test("runForgePipeline reports a clear error when devstack-box is missing in execute mode", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-missing-devstack-"));
+  const outDir = join(orgRoot, "generated-app");
+  let spawnedNode = false;
+  try {
+    await assert.rejects(
+      () =>
+        runForgePipeline(
+          { sector: "retail", brand: "Demo", orgRoot, outDir, execute: true },
+          async (cmd) => {
+            if (cmd === "node") spawnedNode = true;
+            return { stdout: "[]", stderr: "" };
+          },
+        ),
+      /Missing devstack-box dependency/,
+    );
+    assert.equal(spawnedNode, false);
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
+});
+

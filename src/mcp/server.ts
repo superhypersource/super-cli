@@ -85,16 +85,29 @@ export async function handleMcpMessage(
           ? (rawArgs as Record<string, unknown>)
           : {};
 
-      const result = await executeCoreTool(toolName, toolArgs, ctx);
-      return okResponse(id, {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-        isError: !result.ok,
-      });
+      try {
+        const result = await executeCoreTool(toolName, toolArgs, ctx);
+        return okResponse(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+          isError: !result.ok,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return okResponse(id, {
+          content: [
+            {
+              type: "text",
+              text: `Error: ${message}`,
+            },
+          ],
+          isError: true,
+        });
+      }
     }
 
     case "resources/list":

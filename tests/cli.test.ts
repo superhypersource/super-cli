@@ -68,3 +68,64 @@ test("runCli scan flags synthetic secret and redacts output", async () => {
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test("parseCliArgs supports --flag=value syntax for value flags", () => {
+  const parsed = parseCliArgs([
+    "forge",
+    "--path=/tmp/org-root",
+    "--port=4321",
+    "--sector=healthcare",
+    "--query=pos=billing",
+    "--brand=CarePlus",
+    "--out=/tmp/out-dir",
+    "--json",
+  ]);
+  assert.equal(parsed.command, "forge");
+  assert.equal(parsed.path, "/tmp/org-root");
+  assert.equal(parsed.port, 4321);
+  assert.equal(parsed.sector, "healthcare");
+  assert.equal(parsed.query, "pos=billing");
+  assert.equal(parsed.brand, "CarePlus");
+  assert.equal(parsed.out, "/tmp/out-dir");
+  assert.equal(parsed.json, true);
+
+  assert.throws(() => parseCliArgs(["ui", "--port=99999"]), /valid TCP port/);
+  assert.throws(() => parseCliArgs(["scan", "--path="]), /requires a directory path value/);
+});
+
+test("runCli doctor --path=<valid> succeeds with exit code 0", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const { out, err, io } = createTestIo(tmpdir());
+  const code = await runCli(["doctor", `--path=${repoRoot}`, "--json"], io);
+
+  assert.equal(code, 0);
+  assert.equal(err.length, 0);
+  const payload = JSON.parse(out.join("\n"));
+  assert.equal(payload.ok, true);
+  assert.equal(payload.data.healthy, true);
+});
+
+test("runCli catches tool execution errors cleanly without stack traces", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+
+  const scanPlain = createTestIo(repoRoot);
+  const scanCode = await runCli(["scan", "--path=/nonexistent/path/does-not-exist"], scanPlain.io);
+  assert.equal(scanCode, 1);
+  assert.equal(scanPlain.out.length, 0);
+  assert.match(scanPlain.err.join("\n"), /Directory not found/);
+  assert.ok(!scanPlain.err.join("\n").includes("at "));
+
+  const scanJson = createTestIo(repoRoot);
+  const scanJsonCode = await runCli(["scan", "--path", "/nonexistent/path/does-not-exist", "--json"], scanJson.io);
+  assert.equal(scanJsonCode, 1);
+  const scanJsonPayload = JSON.parse(scanJson.out.join("\n"));
+  assert.equal(scanJsonPayload.ok, false);
+  assert.match(scanJsonPayload.error, /Directory not found/);
+
+  const forgeInvalid = createTestIo(repoRoot);
+  const forgeCode = await runCli(["forge", "--sector", "invalid"], forgeInvalid.io);
+  assert.equal(forgeCode, 1);
+  assert.match(forgeInvalid.err.join("\n"), /Unknown sector "invalid"/);
+  assert.ok(!forgeInvalid.err.join("\n").includes("at "));
+});
+
