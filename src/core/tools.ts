@@ -1,6 +1,7 @@
 import { access, readdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
+import { assertPathWithinBase } from "./paths.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
@@ -311,11 +312,32 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const candidateOrg = resolveTargetDir(args.path, ctx.cwd);
+      const allowedBase = ctx.allowedBaseDir ? resolve(ctx.allowedBaseDir) : resolve(ctx.cwd);
+      const hasExplicitPath = typeof args.path === "string" && args.path.trim().length > 0;
+      const hasExplicitOut = typeof args.out === "string" && args.out.trim().length > 0;
+
+      let candidateOrg: string;
+      let validatedOutDir: string | undefined;
+      try {
+        candidateOrg = hasExplicitPath
+          ? await assertPathWithinBase(args.path as string, ctx.cwd, allowedBase, "path")
+          : resolve(ctx.cwd);
+        if (hasExplicitOut) {
+          validatedOutDir = await assertPathWithinBase(args.out as string, ctx.cwd, allowedBase, "out");
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Validation error: ${message}`,
+          data: { error: message },
+        };
+      }
+
       let orgRoot = candidateOrg;
       if (await pathExists(resolve(candidateOrg, "super-oss", "devstack-box"))) {
         orgRoot = resolve(candidateOrg, "super-oss");
-      } else if (!(await pathExists(resolve(candidateOrg, "devstack-box")))) {
+      } else if (!hasExplicitPath && !(await pathExists(resolve(candidateOrg, "devstack-box")))) {
         orgRoot = dirname(candidateOrg);
       }
 
@@ -323,7 +345,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         sector: typeof args.sector === "string" ? args.sector : undefined,
         query: typeof args.query === "string" ? args.query : undefined,
         brand: typeof args.brand === "string" ? args.brand : undefined,
-        outDir: typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined,
+        outDir: validatedOutDir,
         orgRoot,
         execute: Boolean(args.execute),
       });

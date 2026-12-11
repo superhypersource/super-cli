@@ -11,15 +11,17 @@ function escapeHtml(input: string): string {
 /**
  * Renders the Stitch-designed Obsidian Precision Mission Control & MCP Inspector HTML.
  */
-export function renderMissionControlHtml(defaultWorkspace: string): string {
+export function renderMissionControlHtml(defaultWorkspace: string, csrfToken = ""): string {
   const safeWorkspace = escapeHtml(defaultWorkspace);
   const safeTitle = escapeHtml(`${CLI_NAME} v${CLI_VERSION}`);
+  const safeCsrfToken = escapeHtml(csrfToken);
 
   return `<!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="super-csrf-token" content="${safeCsrfToken}" />
   <title>${safeTitle} — Mission Control &amp; MCP Inspector</title>
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#10b981" />
@@ -628,6 +630,16 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     const mcpSelectEl = document.getElementById('mcp-tool-select');
     const mcpReqEl = document.getElementById('mcp-req');
     const mcpResEl = document.getElementById('mcp-res');
+    const csrfMetaEl = document.querySelector('meta[name="super-csrf-token"]');
+    const csrfToken = csrfMetaEl ? (csrfMetaEl.getAttribute('content') || '').trim() : '';
+
+    function buildApiHeaders() {
+      const headers = { 'Content-Type': 'application/json' };
+      if (csrfToken) {
+        headers['X-Super-CSRF-Token'] = csrfToken;
+      }
+      return headers;
+    }
 
     function getWorkspace() {
       return workspaceEl.value.trim();
@@ -684,7 +696,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       try {
         const res = await fetch('/api/run', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildApiHeaders(),
           body: JSON.stringify({ tool, arguments: args })
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -784,7 +796,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       try {
         const res = await fetch('/api/mcp', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildApiHeaders(),
           body: JSON.stringify(parsed)
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
