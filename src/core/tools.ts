@@ -285,6 +285,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       properties: {
         sector: {
           type: "string",
+          enum: ["retail", "healthcare", "realestate", "coaching", "enterprise"],
           description: "Target sector blueprint: retail | healthcare | realestate | coaching | enterprise.",
         },
         query: {
