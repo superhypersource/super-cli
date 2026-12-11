@@ -1,0 +1,285 @@
+import { execFile } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export const ALLOWED_LICENSES = new Set(["MIT", "Apache-2.0", "BSD-3-Clause"]);
+
+export interface SectorBlueprint {
+  id: string;
+  label: string;
+  searchQuery: string;
+  repostitchPreset: string;
+  devstackPack: string;
+  recommendedModules: string[];
+  defaultLocale: string;
+  primaryColor: string;
+}
+
+export const SECTOR_BLUEPRINTS: Record<string, SectorBlueprint> = {
+  retail: {
+    id: "retail",
+    label: "Retail & Local Commerce (POS + Inventory + WhatsApp Store)",
+    searchQuery: "pos inventory billing react express",
+    repostitchPreset: "saas",
+    devstackPack: "dukaan-box",
+    recommendedModules: ["Storefront UI", "Inventory & Billing API", "Low-Stock Alert Agent"],
+    defaultLocale: "hi-IN",
+    primaryColor: "#F59E0B",
+  },
+  healthcare: {
+    id: "healthcare",
+    label: "Healthcare & Clinics (Appointments + EMR + Offline AI Receptionist)",
+    searchQuery: "clinic appointment booking patient fastapi",
+    repostitchPreset: "ai-workspace",
+    devstackPack: "clinic-box",
+    recommendedModules: ["Appointment Portal", "Patient Records API", "Local Ollama Receptionist"],
+    defaultLocale: "hi-IN",
+    primaryColor: "#06B6D4",
+  },
+  realestate: {
+    id: "realestate",
+    label: "Real Estate & Local Agencies (Listings + Lead CRM + AI Qualifier)",
+    searchQuery: "real estate listing crm dashboard nextjs",
+    repostitchPreset: "marketplace",
+    devstackPack: "web-starter",
+    recommendedModules: ["Property Showcase", "Lead CRM API", "AI Lead Qualifier"],
+    defaultLocale: "en-IN",
+    primaryColor: "#8B5CF6",
+  },
+  coaching: {
+    id: "coaching",
+    label: "Education & Coaching (Student Portal + Notes RAG + Doubt Tutor)",
+    searchQuery: "lms student portal quiz notes rag",
+    repostitchPreset: "ai-workspace",
+    devstackPack: "coaching-box",
+    recommendedModules: ["Student Portal UI", "Notes & Quiz API", "AI Doubt Solver"],
+    defaultLocale: "hi-IN",
+    primaryColor: "#A855F7",
+  },
+  enterprise: {
+    id: "enterprise",
+    label: "Enterprise & Operations (Multi-Tenant Admin + Analytics + Webhooks)",
+    searchQuery: "admin dashboard analytics multi-tenant erp",
+    repostitchPreset: "saas",
+    devstackPack: "fullstack-modern",
+    recommendedModules: ["Operator Dashboard", "Telemetry & Webhook API", "Container Stack"],
+    defaultLocale: "en-IN",
+    primaryColor: "#10B981",
+  },
+};
+
+export interface CandidateRepo {
+  fullName: string;
+  license?: { spdx_id?: string | null; key?: string | null } | string | null;
+  stargazersCount?: number;
+  url?: string;
+}
+
+export interface ForgeInput {
+  sector?: string;
+  query?: string;
+  brand?: string;
+  outDir?: string;
+  orgRoot: string;
+  execute?: boolean;
+}
+
+export interface CommandRunner {
+  (cmd: string, args: string[], cwd?: string): Promise<{ stdout: string; stderr: string }>;
+}
+
+async function defaultCommandRunner(
+  cmd: string,
+  args: string[],
+  cwd?: string,
+): Promise<{ stdout: string; stderr: string }> {
+  const res = await execFileAsync(cmd, args, { cwd });
+  return { stdout: String(res.stdout ?? ""), stderr: String(res.stderr ?? "") };
+}
+
+export function findSectorBlueprint(sector?: string): SectorBlueprint {
+  const key = (sector || "retail").trim().toLowerCase();
+  const blueprint = SECTOR_BLUEPRINTS[key];
+  if (!blueprint) {
+    const valid = Object.keys(SECTOR_BLUEPRINTS).join(", ");
+    throw new Error(`Unknown sector "${sector}". Valid sectors: ${valid}`);
+  }
+  return blueprint;
+}
+
+export function filterPermissiveRepos(repos: CandidateRepo[]): CandidateRepo[] {
+  return repos.filter((repo) => {
+    const spdx =
+      typeof repo.license === "string"
+        ? repo.license
+        : (repo.license?.spdx_id ?? repo.license?.key ?? "");
+    return ALLOWED_LICENSES.has(String(spdx));
+  });
+}
+
+export async function runForgePipeline(
+  input: ForgeInput,
+  runner: CommandRunner = defaultCommandRunner,
+): Promise<{
+  mode: "dry-run" | "executed";
+  sector: SectorBlueprint;
+  brandName: string;
+  stages: {
+    discoverAndFork: {
+      searchCommand: string;
+      forkTargets: Array<{ repo: string; forkCommand: string; status: string }>;
+    };
+    stitchAssembly: {
+      repostitchRoot: string;
+      preset: string;
+      whiteLabelEnv: Record<string, string>;
+      writtenManifest?: string;
+    };
+    containerize: {
+      devstackCommand: string;
+      pack: string;
+      executed: boolean;
+      outputDir?: string;
+    };
+  };
+}> {
+  const blueprint = findSectorBlueprint(input.sector);
+  const query = (input.query || blueprint.searchQuery).trim();
+  const brandName = (input.brand || `${blueprint.id}-studio`).trim();
+  const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
+  const execute = Boolean(input.execute);
+
+  const searchArgs = [
+    "search",
+    "repos",
+    `${query} license:mit license:apache-2.0`,
+    "--sort",
+    "stars",
+    "--limit",
+    "5",
+    "--json",
+    "fullName,license,stargazersCount,url",
+  ];
+  const searchCommand = `gh ${searchArgs.join(" ")}`;
+
+  const forkTargets: Array<{ repo: string; forkCommand: string; status: string }> = [];
+
+  if (execute) {
+    try {
+      const searchRes = await runner("gh", searchArgs, input.orgRoot);
+      const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
+      const safeRepos = filterPermissiveRepos(rawList).slice(0, 2);
+      for (const candidate of safeRepos) {
+        const forkArgs = ["repo", "fork", candidate.fullName, "--org", "superhypersource", "--clone=false"];
+        await runner("gh", forkArgs, input.orgRoot);
+        forkTargets.push({
+          repo: candidate.fullName,
+          forkCommand: `gh ${forkArgs.join(" ")}`,
+          status: "forked-to-superhypersource",
+        });
+      }
+    } catch (err) {
+      forkTargets.push({
+        repo: "github-discovery",
+        forkCommand: searchCommand,
+        status: `skipped: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  } else {
+    forkTargets.push({
+      repo: "<discovered-mit-or-apache-repo>",
+      forkCommand: "gh repo fork <owner/repo> --org superhypersource --clone=false",
+      status: "planned (pass --execute to run gh search + fork)",
+    });
+  }
+
+  const repostitchRoot = resolve(input.orgRoot, "repostitch");
+  const devstackCli = resolve(input.orgRoot, "devstack-box", "bin", "devstack.js");
+  const whiteLabelEnv = {
+    BRAND_NAME: brandName,
+    PRIMARY_COLOR: blueprint.primaryColor,
+    LOCALE: blueprint.defaultLocale,
+    API_BASE_URL: "http://localhost:8000",
+  };
+
+  let writtenManifest: string | undefined;
+  let containerExecuted = false;
+  const targetOutDir = input.outDir ? resolve(input.outDir) : undefined;
+
+  if (execute && targetOutDir) {
+    await mkdir(targetOutDir, { recursive: true });
+    const manifestPath = resolve(targetOutDir, "repostitch.forge.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify(
+        {
+          productName: brandName,
+          sector: blueprint.id,
+          repostitchPreset: blueprint.repostitchPreset,
+          recommendedModules: blueprint.recommendedModules,
+          whiteLabelEnv,
+          forkedRepos: forkTargets.map((f) => f.repo),
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    writtenManifest = manifestPath;
+
+    // Seed README & .env.example before running devstack-box --scan --write
+    await writeFile(
+      resolve(targetOutDir, ".env.example"),
+      Object.entries(whiteLabelEnv)
+        .map(([k, v]) => `${k}=${v}`)
+        .join("\n") + "\n",
+      "utf8",
+    );
+
+    const devstackArgs = [
+      devstackCli,
+      "--pack",
+      blueprint.devstackPack,
+      "--brand",
+      brandName,
+      "--name",
+      basename(targetOutDir),
+      "--out",
+      dirname(targetOutDir),
+      "--force",
+    ];
+    await runner("node", devstackArgs, input.orgRoot);
+    containerExecuted = true;
+  }
+
+  const devstackCommand = targetOutDir
+    ? `node "${devstackCli}" --scan "${targetOutDir}" --write`
+    : `node "${devstackCli}" --pack ${blueprint.devstackPack} --brand "${brandName}" --name ${slug}`;
+
+  return {
+    mode: execute ? "executed" : "dry-run",
+    sector: blueprint,
+    brandName,
+    stages: {
+      discoverAndFork: {
+        searchCommand,
+        forkTargets,
+      },
+      stitchAssembly: {
+        repostitchRoot,
+        preset: blueprint.repostitchPreset,
+        whiteLabelEnv,
+        writtenManifest,
+      },
+      containerize: {
+        devstackCommand,
+        pack: blueprint.devstackPack,
+        executed: containerExecuted,
+        outputDir: targetOutDir,
+      },
+    },
+  };
+}

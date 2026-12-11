@@ -11,8 +11,13 @@ export interface ParsedCliArgs {
   json: boolean;
   help: boolean;
   version: boolean;
+  execute: boolean;
   path?: string;
   port?: number;
+  sector?: string;
+  query?: string;
+  brand?: string;
+  out?: string;
 }
 
 export interface CliIo {
@@ -27,6 +32,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     json: false,
     help: false,
     version: false,
+    execute: false,
   };
 
   let commandSet = false;
@@ -38,6 +44,16 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.version = true;
     } else if (token === "--json") {
       parsed.json = true;
+    } else if (token === "--execute") {
+      parsed.execute = true;
+    } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error(`Flag ${token} requires a value.`);
+      }
+      const key = token.slice(2) as "sector" | "query" | "brand" | "out";
+      parsed[key] = next;
+      i += 1;
     } else if (token === "--path" || token === "-p") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -82,8 +98,13 @@ export function formatHelpText(): string {
     "  ui         Launch the Stitch-designed Mission Control & MCP Inspector web UI",
     "",
     "Options:",
-    "  --path, -p <dir>   Target directory for doctor/scan/ui",
+    "  --path, -p <dir>   Target directory for doctor/scan/ui/mesh/forge",
     "  --port <port>      Port for `ui` web server (default: 4173)",
+    "  --sector <name>    Sector blueprint for `forge` (retail|healthcare|realestate|coaching|enterprise)",
+    "  --query <text>     GitHub search query override for `forge`",
+    "  --brand <name>     White-label brand name for `forge`",
+    "  --out <dir>        Output directory for `forge`",
+    "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
     "  --help, -h         Show this help message",
@@ -141,7 +162,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 2;
   }
 
-  const toolArgs: Record<string, unknown> = args.path ? { path: args.path } : {};
+  const toolArgs: Record<string, unknown> = {};
+  if (args.path) toolArgs.path = args.path;
+  if (args.sector) toolArgs.sector = args.sector;
+  if (args.query) toolArgs.query = args.query;
+  if (args.brand) toolArgs.brand = args.brand;
+  if (args.out) toolArgs.out = args.out;
+  if (args.execute) toolArgs.execute = true;
   const result = await tool.execute(toolArgs, ctx);
 
   if (args.json) {

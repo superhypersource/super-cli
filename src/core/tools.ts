@@ -1,5 +1,6 @@
 import { access, readdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { runForgePipeline } from "./forge.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
@@ -177,7 +178,10 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       };
 
       const entries = await readdir(orgRoot, { withFileTypes: true }).catch(() => []);
-      const repoDirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+      const ignoredDirs = new Set([".agents", ".agent", "_agents", "node_modules"]);
+      const repoDirs = entries
+        .filter((e) => e.isDirectory() && !ignoredDirs.has(e.name))
+        .map((e) => e.name);
 
       const nodes = await Promise.all(
         repoDirs.map(async (name) => {
@@ -227,6 +231,116 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           manifestoReadyCount: manifestoNodes,
           nodes,
           nextActions,
+        },
+      };
+    },
+  },
+  {
+    name: "super_verify",
+    cliCommand: "verify",
+    description:
+      "Run super_doctor, super_secret_scan, and super_mesh together on a target repo or forged product.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Target repository or forged product directory to verify.",
+        },
+        orgRoot: {
+          type: "string",
+          description: "Optional super-oss organization root for mesh verification.",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const [doctor, secretScan, mesh] = await Promise.all([
+        executeCoreTool("super_doctor", { path: targetDir }, ctx),
+        executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
+        executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
+      ]);
+
+      const allPassed = doctor.ok && secretScan.ok && mesh.ok;
+      return {
+        ok: allPassed,
+        summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: ${doctor.summary} | ${secretScan.summary} | ${mesh.summary}`,
+        data: {
+          targetDir,
+          doctor: doctor.data,
+          secretScan: secretScan.data,
+          mesh: mesh.data,
+        },
+      };
+    },
+  },
+  {
+    name: "super_forge",
+    cliCommand: "forge",
+    description:
+      "Run the 4-stage SuperProduct Factory pipeline: (1) gh search MIT/Apache + hypergit fork, (2) repostitch assembly, (3) devstack-box containerize, (4) doctor/scan/mesh verify.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sector: {
+          type: "string",
+          description: "Target sector blueprint: retail | healthcare | realestate | coaching | enterprise.",
+        },
+        query: {
+          type: "string",
+          description: "Optional GitHub search query override.",
+        },
+        brand: {
+          type: "string",
+          description: "White-label brand name for generated product configs.",
+        },
+        out: {
+          type: "string",
+          description: "Output directory for forged product assembly and container files.",
+        },
+        path: {
+          type: "string",
+          description: "Optional super-oss organization root directory.",
+        },
+        execute: {
+          type: "boolean",
+          description: "When true, execute gh search/fork and devstack-box generation; otherwise return dry-run plan.",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      const candidateOrg = resolveTargetDir(args.path, ctx.cwd);
+      const orgRoot = (await pathExists(resolve(candidateOrg, "devstack-box")))
+        ? candidateOrg
+        : dirname(candidateOrg);
+
+      const forgeReport = await runForgePipeline({
+        sector: typeof args.sector === "string" ? args.sector : undefined,
+        query: typeof args.query === "string" ? args.query : undefined,
+        brand: typeof args.brand === "string" ? args.brand : undefined,
+        outDir: typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined,
+        orgRoot,
+        execute: Boolean(args.execute),
+      });
+
+      const verifyTarget = forgeReport.stages.containerize.executed && forgeReport.stages.containerize.outputDir
+        ? forgeReport.stages.containerize.outputDir
+        : ctx.cwd;
+
+      const verify = await executeCoreTool(
+        "super_verify",
+        { path: verifyTarget, orgRoot },
+        ctx,
+      );
+
+      return {
+        ok: verify.ok,
+        summary: `Forge [${forgeReport.mode}] (${forgeReport.sector.id}) -> ${verify.summary}`,
+        data: {
+          ...forgeReport,
+          verification: verify.data,
         },
       };
     },
