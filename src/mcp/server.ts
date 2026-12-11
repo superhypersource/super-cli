@@ -9,6 +9,11 @@ import type {
 } from "../types.ts";
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
+export const MCP_TOOL_FORBIDDEN_CODE = -32001;
+
+export interface McpHandlerOptions {
+  allowedTools?: ReadonlySet<string>;
+}
 
 function okResponse(id: JsonRpcId, result: unknown): JsonRpcResponse {
   return { jsonrpc: "2.0", id, result };
@@ -28,6 +33,7 @@ function errorResponse(id: JsonRpcId, code: number, message: string, data?: unkn
 export async function handleMcpMessage(
   raw: unknown,
   ctx: ToolContext,
+  options?: McpHandlerOptions,
 ): Promise<JsonRpcResponse | null> {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return errorResponse(null, -32600, "Invalid Request");
@@ -47,6 +53,7 @@ export async function handleMcpMessage(
   }
 
   const params = req.params ?? {};
+  const allowedTools = options?.allowedTools;
 
   switch (req.method) {
     case "initialize":
@@ -65,19 +72,30 @@ export async function handleMcpMessage(
     case "ping":
       return okResponse(id, {});
 
-    case "tools/list":
+    case "tools/list": {
+      const visibleTools = allowedTools
+        ? CORE_TOOLS.filter((tool) => allowedTools.has(tool.name))
+        : CORE_TOOLS;
       return okResponse(id, {
-        tools: CORE_TOOLS.map((tool) => ({
+        tools: visibleTools.map((tool) => ({
           name: tool.name,
           description: tool.description,
           inputSchema: tool.inputSchema,
         })),
       });
+    }
 
     case "tools/call": {
       const toolName = params.name;
       if (typeof toolName !== "string" || !findToolByName(toolName)) {
         return errorResponse(id, -32602, `Unknown or missing tool name: ${String(toolName)}`);
+      }
+      if (allowedTools && !allowedTools.has(toolName)) {
+        return errorResponse(
+          id,
+          MCP_TOOL_FORBIDDEN_CODE,
+          `Tool "${toolName}" is not allowed over this transport`,
+        );
       }
       const rawArgs = params.arguments;
       const toolArgs =
@@ -85,16 +103,24 @@ export async function handleMcpMessage(
           ? (rawArgs as Record<string, unknown>)
           : {};
 
-      const result = await executeCoreTool(toolName, toolArgs, ctx);
-      return okResponse(id, {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-        isError: !result.ok,
-      });
+      try {
+        const result = await executeCoreTool(toolName, toolArgs, ctx);
+        return okResponse(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+          isError: !result.ok,
+        });
+      } catch (err) {
+        return errorResponse(
+          id,
+          -32602,
+          err instanceof Error ? err.message : "Tool execution rejected",
+        );
+      }
     }
 
     case "resources/list":

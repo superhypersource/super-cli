@@ -11,15 +11,17 @@ function escapeHtml(input: string): string {
 /**
  * Renders the Stitch-designed Obsidian Precision Mission Control & MCP Inspector HTML.
  */
-export function renderMissionControlHtml(defaultWorkspace: string): string {
+export function renderMissionControlHtml(defaultWorkspace: string, apiToken = ""): string {
   const safeWorkspace = escapeHtml(defaultWorkspace);
   const safeTitle = escapeHtml(`${CLI_NAME} v${CLI_VERSION}`);
+  const safeApiToken = escapeHtml(apiToken);
 
   return `<!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="super-api-token" content="${safeApiToken}" />
   <title>${safeTitle} — Mission Control &amp; MCP Inspector</title>
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#10b981" />
@@ -680,11 +682,19 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       };
     }
 
+    function getApiHeaders() {
+      const tokenMeta = document.querySelector('meta[name="super-api-token"]');
+      const token = tokenMeta ? tokenMeta.getAttribute('content') || '' : '';
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['X-Super-Token'] = token;
+      return headers;
+    }
+
     async function runTool(tool, args) {
       try {
         const res = await fetch('/api/run', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getApiHeaders(),
           body: JSON.stringify({ tool, arguments: args })
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -784,7 +794,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       try {
         const res = await fetch('/api/mcp', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getApiHeaders(),
           body: JSON.stringify(parsed)
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);

@@ -1,6 +1,7 @@
 import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
+import { resolveCanonicalPath, resolveContainedPath } from "./paths.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
@@ -8,6 +9,14 @@ import type {
   ToolContext,
   ToolExecutionResult,
 } from "../types.ts";
+
+export const HTTP_READONLY_TOOLS: ReadonlySet<string> = new Set([
+  "super_status",
+  "super_doctor",
+  "super_secret_scan",
+  "super_mesh",
+  "super_verify",
+]);
 
 const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: string[] }> = {
   "super-cli": {
@@ -50,11 +59,28 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-function resolveTargetDir(rawPath: unknown, fallbackCwd: string): string {
-  if (typeof rawPath === "string" && rawPath.trim().length > 0) {
-    return resolve(fallbackCwd, rawPath.trim());
+async function resolveTrustedOrgRoot(cwd: string): Promise<string> {
+  const canonicalCwd = await resolveCanonicalPath(cwd);
+  const activeRepoRoot = await resolveActiveRepoRoot(canonicalCwd);
+  const activeIsRepo = await isRepositoryRoot(activeRepoRoot);
+
+  let trustedOrgRoot = canonicalCwd;
+  if (await pathExists(resolve(canonicalCwd, "super-oss", "devstack-box"))) {
+    trustedOrgRoot = resolve(canonicalCwd, "super-oss");
+  } else if (await pathExists(resolve(canonicalCwd, "devstack-box"))) {
+    trustedOrgRoot = canonicalCwd;
+  } else if (await hasKnownOrgRepoChildren(canonicalCwd)) {
+    trustedOrgRoot = canonicalCwd;
+  } else if (
+    dirname(activeRepoRoot) !== activeRepoRoot &&
+    (await hasSiblingOrgNodes(dirname(activeRepoRoot), basename(activeRepoRoot)))
+  ) {
+    trustedOrgRoot = dirname(activeRepoRoot);
+  } else if (activeIsRepo) {
+    trustedOrgRoot = activeRepoRoot;
   }
-  return fallbackCwd;
+
+  return resolveCanonicalPath(trustedOrgRoot);
 }
 
 async function hasMcpEntry(dir: string, name: string): Promise<boolean> {
@@ -161,7 +187,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path");
       const requiredEntries = ["AGENTS.md", "LICENSE", ".gitignore", "design"];
 
       const checks: DoctorCheck[] = await Promise.all(
@@ -206,7 +232,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path");
       const report = await ctx.backend.scanSecrets(targetDir);
       return {
         ok: report.passed,
@@ -241,7 +267,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const explicitDir =
         typeof args.path === "string" && args.path.trim()
-          ? resolve(ctx.cwd, args.path.trim())
+          ? await resolveContainedPath(args.path, ctx.cwd, "path")
           : null;
 
       let orgRoot: string;
@@ -328,11 +354,15 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path");
+      const orgRootArg =
+        typeof args.orgRoot === "string" && args.orgRoot.trim()
+          ? await resolveContainedPath(args.orgRoot, ctx.cwd, "orgRoot")
+          : undefined;
       const [doctor, secretScan, mesh] = await Promise.all([
         executeCoreTool("super_doctor", { path: targetDir }, ctx),
         executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
-        executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
+        executeCoreTool("super_mesh", orgRootArg ? { path: orgRootArg } : {}, ctx),
       ]);
 
       const allPassed = doctor.ok && secretScan.ok && mesh.ok;
@@ -384,51 +414,47 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const candidateOrg = resolveTargetDir(args.path, ctx.cwd);
-      const activeRepoRoot = await resolveActiveRepoRoot(ctx.cwd);
+      const hasExplicitPath = typeof args.path === "string" && args.path.trim().length > 0;
+      const candidateOrg = await resolveContainedPath(args.path, ctx.cwd, "path");
+      const outDir =
+        typeof args.out === "string" && args.out.trim().length > 0
+          ? await resolveContainedPath(args.out, ctx.cwd, "out")
+          : undefined;
+
+      const canonicalCwd = await resolveCanonicalPath(ctx.cwd);
+      const trustedOrgRoot = await resolveTrustedOrgRoot(canonicalCwd);
+      const activeRepoRoot = await resolveActiveRepoRoot(canonicalCwd);
       const activeIsRepo = await isRepositoryRoot(activeRepoRoot);
 
-      let orgRoot = candidateOrg;
-      if (await pathExists(resolve(candidateOrg, "super-oss", "devstack-box"))) {
-        orgRoot = resolve(candidateOrg, "super-oss");
-      } else if (await pathExists(resolve(candidateOrg, "devstack-box"))) {
-        orgRoot = candidateOrg;
-      } else if (await hasKnownOrgRepoChildren(candidateOrg)) {
-        orgRoot = candidateOrg;
-      } else if (
-        dirname(candidateOrg) !== candidateOrg &&
-        (await hasSiblingOrgNodes(dirname(candidateOrg), basename(candidateOrg)))
-      ) {
-        orgRoot = dirname(candidateOrg);
-      } else if (activeIsRepo) {
-        orgRoot = activeRepoRoot;
-      }
+      const orgRoot = hasExplicitPath ? candidateOrg : trustedOrgRoot;
 
       const forgeReport = await runForgePipeline({
         sector: typeof args.sector === "string" ? args.sector : undefined,
         query: typeof args.query === "string" ? args.query : undefined,
         brand: typeof args.brand === "string" ? args.brand : undefined,
-        outDir: typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined,
+        outDir,
         orgRoot,
+        trustedRoot: trustedOrgRoot,
         execute: Boolean(args.execute),
       });
 
       const defaultVerifyTarget = activeIsRepo
         ? activeRepoRoot
-        : (await pathExists(resolve(orgRoot, "super-cli")))
-          ? resolve(orgRoot, "super-cli")
-          : ctx.cwd;
+        : (await pathExists(resolve(trustedOrgRoot, "super-cli")))
+          ? resolve(trustedOrgRoot, "super-cli")
+          : canonicalCwd;
 
       const verifyTarget =
         forgeReport.stages.containerize.executed && forgeReport.stages.containerize.outputDir
           ? forgeReport.stages.containerize.outputDir
           : defaultVerifyTarget;
 
-      const verify = await executeCoreTool(
-        "super_verify",
-        { path: verifyTarget, orgRoot },
-        ctx,
-      );
+      const verifyArgs: Record<string, unknown> = { path: verifyTarget };
+      if (hasExplicitPath) {
+        verifyArgs.orgRoot = orgRoot;
+      }
+
+      const verify = await executeCoreTool("super_verify", verifyArgs, ctx);
 
       return {
         ok: verify.ok,

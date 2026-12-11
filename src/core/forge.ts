@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
+import { isWithinRoot, resolveCanonicalPath } from "./paths.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -84,6 +85,7 @@ export interface ForgeInput {
   brand?: string;
   outDir?: string;
   orgRoot: string;
+  trustedRoot?: string;
   execute?: boolean;
 }
 
@@ -171,14 +173,16 @@ export async function runForgePipeline(
 
   const forkTargets: Array<{ repo: string; forkCommand: string; status: string }> = [];
 
+  const trustedBase = await resolveCanonicalPath(input.trustedRoot ?? input.orgRoot);
+
   if (execute) {
     try {
-      const searchRes = await runner("gh", searchArgs, input.orgRoot);
+      const searchRes = await runner("gh", searchArgs, trustedBase);
       const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
       const safeRepos = filterPermissiveRepos(rawList).slice(0, 2);
       for (const candidate of safeRepos) {
         const forkArgs = ["repo", "fork", candidate.fullName, "--org", "superhypersource", "--clone=false"];
-        await runner("gh", forkArgs, input.orgRoot);
+        await runner("gh", forkArgs, trustedBase);
         forkTargets.push({
           repo: candidate.fullName,
           forkCommand: `gh ${forkArgs.join(" ")}`,
@@ -201,7 +205,9 @@ export async function runForgePipeline(
   }
 
   const repostitchRoot = resolve(input.orgRoot, "repostitch");
-  const devstackCli = resolve(input.orgRoot, "devstack-box", "bin", "devstack.js");
+  const devstackCli = await resolveCanonicalPath(
+    resolve(trustedBase, "devstack-box", "bin", "devstack.js"),
+  );
   const whiteLabelEnv = {
     BRAND_NAME: brandName,
     PRIMARY_COLOR: blueprint.primaryColor,
@@ -211,9 +217,15 @@ export async function runForgePipeline(
 
   let writtenManifest: string | undefined;
   let containerExecuted = false;
-  const targetOutDir = input.outDir ? resolve(input.outDir) : undefined;
+  const targetOutDir = input.outDir ? await resolveCanonicalPath(input.outDir) : undefined;
 
   if (execute && targetOutDir) {
+    if (!isWithinRoot(devstackCli, trustedBase)) {
+      throw new Error(
+        `Refusing to execute devstack CLI outside trusted root (${trustedBase}): ${devstackCli}`,
+      );
+    }
+
     await mkdir(targetOutDir, { recursive: true });
     const manifestPath = resolve(targetOutDir, "repostitch.forge.json");
     await writeFile(
@@ -255,7 +267,7 @@ export async function runForgePipeline(
       dirname(targetOutDir),
       "--force",
     ];
-    await runner("node", devstackArgs, input.orgRoot);
+    await runner("node", devstackArgs, trustedBase);
     containerExecuted = true;
   }
 
