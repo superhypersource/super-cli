@@ -187,10 +187,11 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             powers: [],
             mcpEntry: ["src/mcp/server.ts", "src/mcp.js", "mcp/server.ts"],
           };
-          const [hasAgents, hasLicense, hasGitignore, mcpPresent] = await Promise.all([
+          const [hasAgents, hasLicense, hasGitignore, hasDesign, mcpPresent] = await Promise.all([
             pathExists(resolve(dir, "AGENTS.md")),
             pathExists(resolve(dir, "LICENSE")),
             pathExists(resolve(dir, ".gitignore")),
+            pathExists(resolve(dir, "design")),
             Promise.all(meta.mcpEntry.map((p) => pathExists(resolve(dir, p)))).then((arr) =>
               arr.some(Boolean)
             ),
@@ -202,8 +203,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             role: meta.role,
             powers: meta.powers,
             mcpReady: mcpPresent,
-            manifestoReady: hasAgents && hasLicense && hasGitignore,
-            checks: { agents: hasAgents, license: hasLicense, gitignore: hasGitignore },
+            manifestoReady: hasAgents && hasLicense && hasGitignore && hasDesign,
+            checks: { agents: hasAgents, license: hasLicense, gitignore: hasGitignore, design: hasDesign },
           };
         }),
       );
@@ -213,7 +214,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       const nextActions = nodes
         .filter((n) => !n.manifestoReady || !n.mcpReady)
         .map((n) =>
-          `${n.name}: ${!n.mcpReady ? "add MCP/bridge entry" : ""}${!n.mcpReady && !n.manifestoReady ? " + " : ""}${!n.manifestoReady ? "add missing AGENTS.md/LICENSE/.gitignore" : ""}`
+          `${n.name}: ${!n.mcpReady ? "add MCP/bridge entry" : ""}${!n.mcpReady && !n.manifestoReady ? " + " : ""}${!n.manifestoReady ? "add missing AGENTS.md/LICENSE/.gitignore/design" : ""}`
         );
 
       return {
