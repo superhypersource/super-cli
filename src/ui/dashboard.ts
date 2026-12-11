@@ -1,6 +1,5 @@
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS } from "../core/tools.ts";
-
 export type MissionControlMode = "live" | "demo";
 
 export interface RenderMissionControlOptions {
@@ -1327,7 +1326,6 @@ export function renderMissionControlHtml(
           errorMessage: msg
         };
       }
-
       if (!parsed || typeof parsed !== 'object') {
         return {
           ok: false,

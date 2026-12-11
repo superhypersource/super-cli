@@ -53,6 +53,43 @@ test("UI server serves Mission Control HTML and executes live tools + MCP calls"
     assert.equal(mcpPayload.jsonrpc, "2.0");
     assert.equal(mcpPayload.id, 7);
     assert.equal(mcpPayload.result.isError, false);
+
+    for (const { tool, args } of [
+      { tool: "super_mesh", args: { path: repoRoot, strict: false } },
+      { tool: "super_verify", args: { path: repoRoot } },
+      { tool: "super_forge", args: { sector: "retail", path: repoRoot, execute: false } },
+    ]) {
+      const apiRunRes = await fetch(`${baseUrl}/api/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tool, arguments: args }),
+      });
+      assert.equal(apiRunRes.status, 200);
+      const apiRunPayload = (await apiRunRes.json()) as { ok: boolean; summary: string };
+      assert.equal(apiRunPayload.ok, true, `Expected /api/run ${tool} to succeed`);
+      assert.ok(apiRunPayload.summary.length > 0);
+
+      const apiMcpRes = await fetch(`${baseUrl}/api/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: tool,
+          method: "tools/call",
+          params: { name: tool, arguments: args },
+        }),
+      });
+      assert.equal(apiMcpRes.status, 200);
+      const apiMcpPayload = (await apiMcpRes.json()) as {
+        jsonrpc: string;
+        id: string;
+        result: { isError: boolean; content: Array<{ type: string; text: string }> };
+      };
+      assert.equal(apiMcpPayload.jsonrpc, "2.0");
+      assert.equal(apiMcpPayload.id, tool);
+      assert.equal(apiMcpPayload.result.isError, false, `Expected /api/mcp ${tool} to succeed`);
+      assert.ok(apiMcpPayload.result.content[0]?.text.length > 0);
+    }
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }
