@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -210,4 +211,71 @@ test("MCP resources/read returns super://runtime", async () => {
   const result = res.result as { contents: Array<{ uri: string; text: string }> };
   assert.equal(result.contents[0].uri, "super://runtime");
   assert.equal(JSON.parse(result.contents[0].text).backend, "phase1-ts");
+});
+
+test("MCP handleMcpMessage returns -32603 with matching request id when tool throws", async () => {
+  const baseBackend = createRuntimeBackend();
+  const throwingCtx = {
+    cwd: resolve(import.meta.dirname, ".."),
+    backend: {
+      ...baseBackend,
+      getInfo: () => {
+        throw new Error("Simulated backend failure");
+      },
+    },
+  };
+
+  const res = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "req-42",
+      method: "tools/call",
+      params: { name: "super_status", arguments: {} },
+    },
+    throwingCtx,
+  );
+
+  assert.ok(res && res.error);
+  assert.equal(res.id, "req-42");
+  assert.equal(res.error.code, -32603);
+  assert.match(res.error.message, /Simulated backend failure/);
+});
+
+test("MCP stdio server returns -32700 with id: null on invalid JSON and stays responsive", async () => {
+  const cliEntry = resolve(import.meta.dirname, "..", "src", "cli.ts");
+  const lines = await new Promise<string[]>((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [cliEntry, "mcp"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      rejectPromise(new Error(`MCP stdio timed out. stdout=${stdout} stderr=${stderr}`));
+    }, 5000);
+
+    child.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+      const collected = stdout.trim().split("\n").filter(Boolean);
+      if (collected.length >= 2) {
+        clearTimeout(timer);
+        child.kill();
+        resolvePromise(collected);
+      }
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+
+    child.stdin.write("{invalid-json\n");
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 99, method: "ping" })}\n`);
+  });
+
+  const parseErr = JSON.parse(lines[0]) as { id: unknown; error: { code: number } };
+  assert.equal(parseErr.id, null);
+  assert.equal(parseErr.error.code, -32700);
+
+  const pingOk = JSON.parse(lines[1]) as { id: number; result: Record<string, unknown> };
+  assert.equal(pingOk.id, 99);
+  assert.deepEqual(pingOk.result, {});
 });

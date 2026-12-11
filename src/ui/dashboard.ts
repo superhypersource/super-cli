@@ -173,12 +173,57 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       color: var(--rose);
     }
 
+    .pill-amber {
+      background: var(--amber-soft);
+      border-color: rgba(245, 158, 11, 0.35);
+      color: var(--amber);
+    }
+
     .dot-pulse {
       width: 7px;
       height: 7px;
       border-radius: 9999px;
       background: var(--emerald);
       box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
+    }
+
+    .pill-rose .dot-pulse {
+      background: var(--rose);
+      box-shadow: 0 0 8px rgba(251, 113, 133, 0.8);
+    }
+
+    .pill-amber .dot-pulse {
+      background: var(--amber);
+      box-shadow: 0 0 8px rgba(245, 158, 11, 0.8);
+    }
+
+    .pill-cyan .dot-pulse {
+      background: var(--cyan);
+      box-shadow: 0 0 8px rgba(34, 211, 238, 0.8);
+    }
+
+    .outage-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--rose-soft);
+      border: 1px solid rgba(251, 113, 133, 0.4);
+      color: var(--text);
+      margin-bottom: 12px;
+    }
+
+    .outage-banner.visible {
+      display: flex;
+    }
+
+    .btn-secondary.active {
+      background: var(--amber-soft);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: var(--amber);
     }
 
     .workspace-wrap {
@@ -501,9 +546,9 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       <span class="monogram">S&gt;_</span>
       <span class="brand-title">Super CLI</span>
       <span class="pill">v${CLI_VERSION}</span>
-      <span class="pill pill-emerald">
+      <span id="connection-pill" class="pill pill-cyan">
         <span class="dot-pulse"></span>
-        MCP stdio: ready
+        <span id="connection-label">Backend: connecting…</span>
       </span>
     </div>
 
@@ -516,7 +561,8 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
 
     <div class="topbar-actions">
       <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill" style="text-decoration:none;">GitHub</a>
-      <span id="backend-pill" class="pill pill-cyan">phase1-ts</span>
+      <span id="backend-pill" class="pill pill-cyan">connecting…</span>
+      <button id="demo-mode-toggle" type="button" class="btn-secondary mono" title="Explicitly toggle offline Demo Mode">Demo Mode: OFF</button>
       <button id="run-all-btn" type="button" class="btn-primary">
         <span>▶</span>
         <span>Run All Checks</span>
@@ -525,6 +571,17 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
   </header>
 
   <main class="main">
+    <div id="outage-banner" class="outage-banner" role="alert">
+      <div>
+        <strong style="color: var(--rose);">Backend disconnected.</strong>
+        <span id="outage-detail" style="margin-left: 6px; color: var(--text-secondary);">Unable to reach local Mission Control API.</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <button id="retry-backend-btn" type="button" class="btn-secondary">Retry</button>
+        <button id="enable-demo-btn" type="button" class="btn-secondary">Enable Demo Mode</button>
+      </div>
+    </div>
+
     <section class="bento-grid">
       <article class="card">
         <div class="card-head">
@@ -579,7 +636,7 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
             <div id="scan-status-title" style="font-weight: 600; font-size: 13px;">Ready</div>
             <div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">Run scan to inspect directory</div>
           </div>
-          <span id="scan-pill" class="pill pill-emerald">CLEAN</span>
+          <span id="scan-pill" class="pill pill-cyan">PENDING</span>
         </div>
       </article>
     </section>
@@ -634,12 +691,45 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     const CLI_TO_MCP = ${cliToMcpMapJson};
     let activeCmd = ${defaultCmdJson};
     let jsonMode = false;
+    let demoMode = false;
 
     const workspaceEl = document.getElementById('workspace-path');
     const cliOutputEl = document.getElementById('cli-output');
     const mcpSelectEl = document.getElementById('mcp-tool-select');
     const mcpReqEl = document.getElementById('mcp-req');
     const mcpResEl = document.getElementById('mcp-res');
+    const connectionPillEl = document.getElementById('connection-pill');
+    const connectionLabelEl = document.getElementById('connection-label');
+    const outageBannerEl = document.getElementById('outage-banner');
+    const outageDetailEl = document.getElementById('outage-detail');
+    const demoToggleEl = document.getElementById('demo-mode-toggle');
+
+    function setConnectionState(state, detail) {
+      if (demoMode) {
+        connectionPillEl.className = 'pill pill-amber';
+        connectionLabelEl.textContent = 'Demo Mode (offline)';
+        outageBannerEl.classList.remove('visible');
+        return;
+      }
+      if (state === 'connected') {
+        connectionPillEl.className = 'pill pill-emerald';
+        connectionLabelEl.textContent = 'Backend: live';
+        outageBannerEl.classList.remove('visible');
+      } else if (state === 'connecting') {
+        connectionPillEl.className = 'pill pill-cyan';
+        connectionLabelEl.textContent = 'Backend: connecting…';
+      } else {
+        connectionPillEl.className = 'pill pill-rose';
+        connectionLabelEl.textContent = 'Backend: offline';
+        outageDetailEl.textContent = detail || 'Unable to reach local Mission Control API.';
+        outageBannerEl.classList.add('visible');
+      }
+    }
+
+    function updateDemoToggleUi() {
+      demoToggleEl.textContent = demoMode ? 'Demo Mode: ON' : 'Demo Mode: OFF';
+      demoToggleEl.classList.toggle('active', demoMode);
+    }
 
     function getWorkspace() {
       return workspaceEl.value.trim();
@@ -775,16 +865,36 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
     }
 
     async function runTool(tool, args) {
+      if (demoMode) {
+        return localFallbackRun(tool, args);
+      }
       try {
         const res = await fetch('/api/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ tool, arguments: args })
         });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return await res.json();
-      } catch {
-        return localFallbackRun(tool, args);
+        if (!res.ok) {
+          let detail = 'HTTP ' + res.status;
+          try {
+            const errBody = await res.json();
+            if (errBody && errBody.error) detail = errBody.error;
+          } catch {}
+          throw new Error(detail);
+        }
+        const payload = await res.json();
+        setConnectionState('connected');
+        return payload;
+      } catch (err) {
+        const message = err && err.message ? err.message : String(err);
+        setConnectionState('offline', message);
+        return {
+          ok: false,
+          disconnected: true,
+          error: message,
+          summary: 'Backend error (' + tool + '): ' + message,
+          data: null
+        };
       }
     }
 
@@ -796,48 +906,79 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
         runTool('super_secret_scan', path ? { path } : {})
       ]);
 
-      if (statusRes.data) {
+      const backendPill = document.getElementById('backend-pill');
+      const statBackend = document.getElementById('stat-backend');
+      if (statusRes.ok && statusRes.data) {
         document.getElementById('stat-node').textContent = statusRes.data.nodeVersion;
         document.getElementById('stat-platform').textContent = statusRes.data.platform + '-' + statusRes.data.arch;
-        document.getElementById('stat-backend').textContent = statusRes.data.backend;
-        document.getElementById('backend-pill').textContent = statusRes.data.backend;
+        statBackend.textContent = statusRes.data.backend;
+        statBackend.style.color = demoMode ? 'var(--amber)' : 'var(--emerald)';
+        backendPill.textContent = statusRes.data.backend;
+        backendPill.className = 'pill ' + (demoMode ? 'pill-amber' : 'pill-cyan');
+      } else {
+        document.getElementById('stat-node').textContent = '—';
+        document.getElementById('stat-platform').textContent = '—';
+        statBackend.textContent = 'offline';
+        statBackend.style.color = 'var(--rose)';
+        backendPill.textContent = 'offline';
+        backendPill.className = 'pill pill-rose';
       }
 
-      if (doctorRes.data) {
-        const checks = doctorRes.data.checks || [];
+      const doctorBadge = document.getElementById('doctor-badge');
+      const doctorList = document.getElementById('doctor-list');
+      if (doctorRes.data && Array.isArray(doctorRes.data.checks)) {
+        const checks = doctorRes.data.checks;
         const passed = checks.filter((c) => c.ok).length;
-        const badge = document.getElementById('doctor-badge');
-        badge.textContent = passed + '/' + checks.length + ' checks passed';
-        badge.className = 'pill ' + (doctorRes.ok ? 'pill-emerald' : 'pill-rose');
+        doctorBadge.textContent = passed + '/' + checks.length + ' checks passed';
+        doctorBadge.className = 'pill ' + (doctorRes.ok ? (demoMode ? 'pill-amber' : 'pill-emerald') : 'pill-rose');
 
-        const list = document.getElementById('doctor-list');
-        list.innerHTML = checks.map((c) => (
+        doctorList.innerHTML = checks.map((c) => (
           '<div class="check-row">' +
             '<span class="mono" style="color:' + (c.ok ? 'var(--emerald)' : 'var(--rose)') + '">' + (c.ok ? '✓ ' : '✕ ') + c.name + '</span>' +
             '<span class="mono" style="color:var(--text-secondary)">' + c.detail + '</span>' +
           '</div>'
         )).join('');
+      } else {
+        doctorBadge.textContent = 'ERROR';
+        doctorBadge.className = 'pill pill-rose';
+        doctorList.innerHTML =
+          '<div class="check-row">' +
+            '<span class="mono" style="color:var(--rose)">✕ Backend unreachable</span>' +
+            '<span class="mono" style="color:var(--text-secondary)">' + (doctorRes.error || 'Request failed') + '</span>' +
+          '</div>';
       }
 
-      if (scanRes.data) {
+      const scanBanner = document.getElementById('scan-banner');
+      const scanPill = document.getElementById('scan-pill');
+      if (scanRes.data && !scanRes.disconnected) {
         const findings = scanRes.data.findings || [];
         document.getElementById('scan-files').textContent = scanRes.data.filesScanned + ' files';
         document.getElementById('scan-findings-count').textContent = String(findings.length);
-        const banner = document.getElementById('scan-banner');
-        const pill = document.getElementById('scan-pill');
         if (scanRes.ok) {
-          banner.className = 'scan-banner';
-          document.getElementById('scan-status-title').textContent = '0 findings';
-          document.getElementById('scan-status-sub').textContent = 'No leaked tokens or .env secrets detected';
-          pill.className = 'pill pill-emerald';
-          pill.textContent = 'CLEAN';
+          scanBanner.className = 'scan-banner';
+          document.getElementById('scan-status-title').textContent = demoMode ? '0 findings (demo)' : '0 findings';
+          document.getElementById('scan-status-sub').textContent = demoMode
+            ? 'Synthetic Demo Mode result (not a live scan)'
+            : 'No leaked tokens or .env secrets detected';
+          scanPill.className = 'pill ' + (demoMode ? 'pill-amber' : 'pill-emerald');
+          scanPill.textContent = demoMode ? 'DEMO' : 'CLEAN';
         } else {
-          banner.className = 'scan-banner flagged';
+          scanBanner.className = 'scan-banner flagged';
           document.getElementById('scan-status-title').textContent = findings.length + ' finding(s) flagged';
-          document.getElementById('scan-status-sub').textContent = findings[0].file + ':' + findings[0].line + ' (' + findings[0].rule + ')';
-          pill.className = 'pill pill-rose';
-          pill.textContent = 'ALERT';
+          document.getElementById('scan-status-sub').textContent = findings[0]
+            ? findings[0].file + ':' + findings[0].line + ' (' + findings[0].rule + ')'
+            : (scanRes.summary || 'Secret scan failed');
+          scanPill.className = 'pill pill-rose';
+          scanPill.textContent = 'ALERT';
         }
+      } else {
+        document.getElementById('scan-files').textContent = '—';
+        document.getElementById('scan-findings-count').textContent = '—';
+        scanBanner.className = 'scan-banner flagged';
+        document.getElementById('scan-status-title').textContent = 'Scan unavailable';
+        document.getElementById('scan-status-sub').textContent = scanRes.error || 'Backend unreachable';
+        scanPill.className = 'pill pill-rose';
+        scanPill.textContent = 'ERROR';
       }
     }
 
@@ -849,7 +990,15 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       }
       const args = getDefaultToolArgs(toolName);
       const result = await runTool(toolName, args);
-      const header = '$ super ' + activeCmd + (jsonMode ? ' --json' : '') + '\\n\\n';
+      const header = '$ super ' + activeCmd + (jsonMode ? ' --json' : '') + (demoMode ? ' [DEMO MODE]' : '') + '\\n\\n';
+      if (result.disconnected) {
+        cliOutputEl.textContent = header + JSON.stringify({
+          ok: false,
+          error: result.error,
+          hint: 'Start "super ui" backend or toggle Demo Mode explicitly.'
+        }, null, 2);
+        return;
+      }
       cliOutputEl.textContent = header + (jsonMode ? JSON.stringify(result, null, 2) : result.summary + '\\n\\n' + JSON.stringify(result.data, null, 2));
     }
 
@@ -869,11 +1018,32 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
 
     async function sendMcp() {
       const started = performance.now();
+      const latencyEl = document.getElementById('mcp-latency');
       let parsed;
       try {
         parsed = JSON.parse(mcpReqEl.value);
       } catch (err) {
+        latencyEl.textContent = 'ERROR';
+        latencyEl.style.color = 'var(--rose)';
         mcpResEl.textContent = 'Invalid JSON payload: ' + err.message;
+        return;
+      }
+      if (demoMode) {
+        const toolName = (parsed && parsed.params && parsed.params.name) || 'super_status';
+        const toolArgs = (parsed && parsed.params && parsed.params.arguments) || {};
+        const fallback = localFallbackRun(toolName, toolArgs);
+        const json = {
+          jsonrpc: '2.0',
+          id: parsed && parsed.id !== undefined ? parsed.id : 1,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(fallback, null, 2) }],
+            isError: !fallback.ok,
+            demoMode: true
+          }
+        };
+        latencyEl.textContent = 'DEMO';
+        latencyEl.style.color = 'var(--amber)';
+        mcpResEl.textContent = JSON.stringify(json, null, 2);
         return;
       }
       let json;
@@ -883,23 +1053,34 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(parsed)
         });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        json = await res.json();
-      } catch {
-        const toolName = (parsed && parsed.params && parsed.params.name) || 'super_status';
-        const toolArgs = (parsed && parsed.params && parsed.params.arguments) || {};
-        const fallback = localFallbackRun(toolName, toolArgs);
+        const text = await res.text();
+        let body = null;
+        try {
+          body = text ? JSON.parse(text) : null;
+        } catch {}
+        if (!res.ok) {
+          const errMessage = (body && body.error && body.error.message) || ('HTTP ' + res.status);
+          throw new Error(errMessage);
+        }
+        json = body;
+        setConnectionState('connected');
+        const elapsed = (performance.now() - started).toFixed(1) + 'ms';
+        latencyEl.textContent = elapsed;
+        latencyEl.style.color = json && json.error ? 'var(--rose)' : 'var(--emerald)';
+      } catch (err) {
+        const message = err && err.message ? err.message : String(err);
+        setConnectionState('offline', message);
         json = {
           jsonrpc: '2.0',
-          id: (parsed && parsed.id) || 1,
-          result: {
-            content: [{ type: 'text', text: JSON.stringify(fallback, null, 2) }],
-            isError: !fallback.ok
+          id: parsed && parsed.id !== undefined ? parsed.id : null,
+          error: {
+            code: -32000,
+            message: 'Backend request failed: ' + message
           }
         };
+        latencyEl.textContent = 'ERROR';
+        latencyEl.style.color = 'var(--rose)';
       }
-      const elapsed = (performance.now() - started).toFixed(1) + 'ms';
-      document.getElementById('mcp-latency').textContent = elapsed;
       mcpResEl.textContent = JSON.stringify(json, null, 2);
     }
 
@@ -926,12 +1107,38 @@ export function renderMissionControlHtml(defaultWorkspace: string): string {
       void sendMcp();
     });
 
-    document.getElementById('run-all-btn').addEventListener('click', async () => {
+    async function runAllPanels() {
       await refreshOverview();
       await runCliTab();
       await sendMcp();
+    }
+
+    document.getElementById('run-all-btn').addEventListener('click', () => {
+      void runAllPanels();
     });
 
+    document.getElementById('retry-backend-btn').addEventListener('click', () => {
+      demoMode = false;
+      updateDemoToggleUi();
+      setConnectionState('connecting');
+      void runAllPanels();
+    });
+
+    document.getElementById('enable-demo-btn').addEventListener('click', () => {
+      demoMode = true;
+      updateDemoToggleUi();
+      setConnectionState('demo');
+      void runAllPanels();
+    });
+
+    demoToggleEl.addEventListener('click', () => {
+      demoMode = !demoMode;
+      updateDemoToggleUi();
+      setConnectionState(demoMode ? 'demo' : 'connecting');
+      void runAllPanels();
+    });
+
+    updateDemoToggleUi();
     updateMcpEditor();
     void refreshOverview();
     void runCliTab();

@@ -22,6 +22,17 @@ function errorResponse(id: JsonRpcId, code: number, message: string, data?: unkn
   };
 }
 
+function extractRequestId(raw: unknown): JsonRpcId {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const id = (raw as { id?: unknown }).id;
+  if (typeof id === "string" || typeof id === "number") {
+    return id;
+  }
+  return null;
+}
+
 /**
  * Pure JSON-RPC 2.0 MCP message dispatcher for easy testing and clean transport separation.
  */
@@ -48,85 +59,90 @@ export async function handleMcpMessage(
 
   const params = req.params ?? {};
 
-  switch (req.method) {
-    case "initialize":
-      return okResponse(id, {
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: {
-          tools: {},
-          resources: {},
-        },
-        serverInfo: {
-          name: CLI_NAME,
-          version: CLI_VERSION,
-        },
-      });
+  try {
+    switch (req.method) {
+      case "initialize":
+        return okResponse(id, {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {
+            tools: {},
+            resources: {},
+          },
+          serverInfo: {
+            name: CLI_NAME,
+            version: CLI_VERSION,
+          },
+        });
 
-    case "ping":
-      return okResponse(id, {});
+      case "ping":
+        return okResponse(id, {});
 
-    case "tools/list":
-      return okResponse(id, {
-        tools: CORE_TOOLS.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-        })),
-      });
+      case "tools/list":
+        return okResponse(id, {
+          tools: CORE_TOOLS.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })),
+        });
 
-    case "tools/call": {
-      const toolName = params.name;
-      if (typeof toolName !== "string" || !findToolByName(toolName)) {
-        return errorResponse(id, -32602, `Unknown or missing tool name: ${String(toolName)}`);
+      case "tools/call": {
+        const toolName = params.name;
+        if (typeof toolName !== "string" || !findToolByName(toolName)) {
+          return errorResponse(id, -32602, `Unknown or missing tool name: ${String(toolName)}`);
+        }
+        const rawArgs = params.arguments;
+        const toolArgs =
+          typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
+            ? (rawArgs as Record<string, unknown>)
+            : {};
+
+        const result = await executeCoreTool(toolName, toolArgs, ctx);
+        return okResponse(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+          isError: !result.ok,
+        });
       }
-      const rawArgs = params.arguments;
-      const toolArgs =
-        typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
-          ? (rawArgs as Record<string, unknown>)
-          : {};
 
-      const result = await executeCoreTool(toolName, toolArgs, ctx);
-      return okResponse(id, {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-        isError: !result.ok,
-      });
-    }
+      case "resources/list":
+        return okResponse(id, {
+          resources: [
+            {
+              uri: "super://runtime",
+              name: "Runtime Info",
+              description: "Active super-cli runtime and Phase 2 Rust seam status",
+              mimeType: "application/json",
+            },
+          ],
+        });
 
-    case "resources/list":
-      return okResponse(id, {
-        resources: [
-          {
-            uri: "super://runtime",
-            name: "Runtime Info",
-            description: "Active super-cli runtime and Phase 2 Rust seam status",
-            mimeType: "application/json",
-          },
-        ],
-      });
-
-    case "resources/read": {
-      const uri = params.uri;
-      if (uri !== "super://runtime") {
-        return errorResponse(id, -32602, `Unknown resource URI: ${String(uri)}`);
+      case "resources/read": {
+        const uri = params.uri;
+        if (uri !== "super://runtime") {
+          return errorResponse(id, -32602, `Unknown resource URI: ${String(uri)}`);
+        }
+        return okResponse(id, {
+          contents: [
+            {
+              uri,
+              mimeType: "application/json",
+              text: JSON.stringify(ctx.backend.getInfo(ctx.cwd), null, 2),
+            },
+          ],
+        });
       }
-      return okResponse(id, {
-        contents: [
-          {
-            uri,
-            mimeType: "application/json",
-            text: JSON.stringify(ctx.backend.getInfo(ctx.cwd), null, 2),
-          },
-        ],
-      });
-    }
 
-    default:
-      return errorResponse(id, -32601, `Method not found: ${req.method}`);
+      default:
+        return errorResponse(id, -32601, `Method not found: ${req.method}`);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Internal error";
+    return errorResponse(id, -32603, message);
   }
 }
 
@@ -144,12 +160,22 @@ export async function startMcpStdioServer(ctx: ToolContext): Promise<void> {
     const trimmed = line.trim();
     if (trimmed.length === 0) continue;
 
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      const parseErr = errorResponse(null, -32700, "Parse error");
+      process.stdout.write(`${JSON.stringify(parseErr)}\n`);
+      continue;
+    }
+
     let response: JsonRpcResponse | null;
     try {
-      const parsed: unknown = JSON.parse(trimmed);
       response = await handleMcpMessage(parsed, ctx);
-    } catch {
-      response = errorResponse(null, -32700, "Parse error");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Internal error";
+      process.stderr.write(`MCP handler error: ${message}\n`);
+      response = errorResponse(extractRequestId(parsed), -32603, message);
     }
 
     if (response !== null) {
