@@ -32,6 +32,7 @@ jobs:
       - name: Build static Mission Control UI
         run: |
           mkdir -p dist-pages
+          if [ -d public ]; then cp -r public/. dist-pages/; fi
           node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { renderMissionControlHtml } from './src/ui/dashboard.ts'; writeFileSync('dist-pages/index.html', renderMissionControlHtml('superhypersource/super-cli'), 'utf8');"
 
       - name: Setup Pages
