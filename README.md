@@ -29,22 +29,30 @@ Modular Day-1 TypeScript core · Native MCP `stdio` server · Mission Control We
 
 ## Quickstart
 
-```powershell
-# Inspect CLI help
+```bash
+# Install globally (or run directly via npx / local node)
+npm install -g @superhypersource/super-cli
+super --help
+
+# Or run from a local checkout
 node src/cli.ts --help
 
-# Run system & workspace diagnostics (human or JSON)
-node src/cli.ts status
-node src/cli.ts doctor --json
+# Core diagnostics, secret scanning, and multi-repo commands (human or --json)
+super status
+super doctor --json
+super scan
+super mesh
+super verify
+super forge --sector retail
 
 # Start the MCP stdio server
-node src/cli.ts mcp
+super mcp
 
 # Launch the local Mission Control & MCP Inspector Web UI
-node src/cli.ts ui
+super ui
 
 # Run test suite
-node --test tests/*.test.ts
+npm test
 ```
 
 ## Project Layout
@@ -57,18 +65,22 @@ super-cli/
 ├── design/             # Open-design SVG / Penpot assets (CC-BY-SA 4.0)
 ├── native/             # Phase 2 Rust native module specification
 ├── src/
-│   ├── cli.ts          # CLI entrypoint
+│   ├── cli.ts          # CLI entrypoint (global `super` bin + direct execution)
 │   ├── types.ts        # Shared CLI, MCP, and runtime types
 │   ├── core/
+│   │   ├── forge.ts    # 4-stage SuperProduct Factory pipeline
 │   │   ├── runtime.ts  # Phase 1 TS runtime + Phase 2 Rust bridge seam
-│   │   └── tools.ts    # Shared capabilities (CLI + MCP parity)
+│   │   └── tools.ts    # Canonical registry of all 6 capabilities (CLI + MCP + UI parity)
 │   ├── mcp/
 │   │   └── server.ts   # Clean-room MCP stdio JSON-RPC 2.0 server
 │   └── ui/
-│       └── dashboard.ts # Stitch-designed Mission Control & MCP Inspector Web UI
+│       ├── dashboard.ts # Stitch-designed Mission Control & MCP Inspector HTML
+│       └── server.ts    # Local HTTP server for Mission Control & MCP API
 └── tests/
-    ├── cli.test.ts     # CLI command & output tests
-    └── mcp.test.ts     # MCP protocol & tool execution tests
+    ├── cli.test.ts     # CLI command, flag, and symlink execution tests
+    ├── forge.test.ts   # SuperProduct Factory & verify pipeline tests
+    ├── mcp.test.ts     # MCP protocol & tool execution tests
+    └── ui.test.ts      # Mission Control UI parity & API endpoint tests
 ```
 
 ## License

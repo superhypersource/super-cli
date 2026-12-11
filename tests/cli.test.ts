@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { parseCliArgs, runCli } from "../src/cli.ts";
+import { CORE_TOOLS } from "../src/core/tools.ts";
+
+const execFileAsync = promisify(execFile);
 
 function createTestIo(cwd: string) {
   const out: string[] = [];
@@ -64,6 +69,31 @@ test("runCli scan flags synthetic secret and redacts output", async () => {
     assert.equal(payload.data.findings.length, 1);
     assert.equal(payload.data.findings[0].rule, "github-token");
     assert.ok(!JSON.stringify(payload).includes(synthetic));
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("invoking src/cli.ts via symlink with --help prints all core commands and exits 0", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-symlink-"));
+  try {
+    const cliEntry = resolve(import.meta.dirname, "..", "src", "cli.ts");
+    const linkPath = join(tempDir, "super");
+    await symlink(cliEntry, linkPath);
+
+    const { stdout, stderr } = await execFileAsync(process.execPath, [linkPath, "--help"]);
+    assert.equal(stderr, "");
+    assert.ok(stdout.trim().length > 0, "Expected non-empty help output via symlink");
+    for (const tool of CORE_TOOLS) {
+      assert.ok(
+        stdout.includes(tool.cliCommand),
+        `Expected help output to include CLI command "${tool.cliCommand}"`,
+      );
+      assert.ok(
+        stdout.includes(tool.name),
+        `Expected help output to include MCP tool "${tool.name}"`,
+      );
+    }
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
