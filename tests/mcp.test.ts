@@ -61,6 +61,7 @@ test("MCP tools/list and tools/call execute super_doctor", async () => {
   assert.ok(listRes && listRes.result);
   const tools = (listRes.result as { tools: Array<{ name: string }> }).tools;
   assert.ok(tools.some((t) => t.name === "super_doctor"));
+  assert.ok(tools.some((t) => t.name === "super_hooks"));
 
   const callRes = await handleMcpMessage(
     {

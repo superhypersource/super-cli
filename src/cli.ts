@@ -9,11 +9,13 @@ import type { ToolContext } from "./types.ts";
 
 export interface ParsedCliArgs {
   command: string;
+  subcommand?: string;
   json: boolean;
   help: boolean;
   version: boolean;
   execute: boolean;
   strict: boolean;
+  force: boolean;
   path?: string;
   port?: number;
   sector?: string;
@@ -36,6 +38,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     version: false,
     execute: false,
     strict: false,
+    force: false,
   };
 
   let commandSet = false;
@@ -51,6 +54,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.execute = true;
     } else if (token === "--strict") {
       parsed.strict = true;
+    } else if (token === "--force" || token === "-f") {
+      parsed.force = true;
     } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -77,6 +82,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     } else if (!token.startsWith("-") && !commandSet) {
       parsed.command = token;
       commandSet = true;
+    } else if (!token.startsWith("-") && commandSet && !parsed.subcommand) {
+      parsed.subcommand = token;
     } else {
       throw new Error(`Unknown argument: ${token}`);
     }
@@ -111,6 +118,7 @@ export function formatHelpText(): string {
     "  --out <dir>        Output directory for `forge`",
     "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
     "  --strict           Require multi-node MCP mesh validation in `mesh`",
+    "  --force, -f        Overwrite an existing custom pre-push hook in `hooks install`",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
     "  --help, -h         Show this help message",
@@ -169,6 +177,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   const toolArgs: Record<string, unknown> = {};
+  if (args.subcommand) toolArgs.action = args.subcommand;
   if (args.path) toolArgs.path = args.path;
   if (args.sector) toolArgs.sector = args.sector;
   if (args.query) toolArgs.query = args.query;
@@ -176,6 +185,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.out) toolArgs.out = args.out;
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;
+  if (args.force) toolArgs.force = true;
   const result = await tool.execute(toolArgs, ctx);
 
   if (args.json) {

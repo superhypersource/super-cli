@@ -1,4 +1,4 @@
-import { access, readdir } from "node:fs/promises";
+import { access, chmod, constants, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
 import type {
@@ -40,6 +40,35 @@ const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: strin
 const KNOWN_ORG_REPOS = ["super-cli", "repostitch", "hypergit", "devstack-box"] as const;
 const DEFAULT_MCP_ENTRIES = ["src/mcp/server.ts", "src/mcp.js", "mcp/server.ts"] as const;
 const MESH_IGNORED_DIRS = new Set([".agents", ".agent", "_agents", ".git", "node_modules"]);
+
+const PRE_PUSH_HOOK_MARKER = "# Managed by super-cli pre-push hook";
+
+const PRE_PUSH_HOOK_SCRIPT = `#!/usr/bin/env sh
+${PRE_PUSH_HOOK_MARKER}
+set -e
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+
+if command -v super >/dev/null 2>&1; then
+  exec super scan --path "$REPO_ROOT"
+elif [ -n "\${SUPER_CLI_BIN:-}" ] && [ -f "$SUPER_CLI_BIN" ]; then
+  exec node "$SUPER_CLI_BIN" scan --path "$REPO_ROOT"
+elif command -v hypergit >/dev/null 2>&1; then
+  exec hypergit secret-check --repo "$REPO_ROOT"
+else
+  echo "super-cli pre-push hook: neither 'super' nor 'hypergit' was found in PATH." >&2
+  exit 1
+fi
+`;
+
+async function isExecutableFile(targetPath: string): Promise<boolean> {
+  try {
+    await access(targetPath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function pathExists(targetPath: string): Promise<boolean> {
   try {
@@ -149,7 +178,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
   {
     name: "super_doctor",
     cliCommand: "doctor",
-    description: "Check Super & Hyper Open-Source repo readiness (AGENTS.md, LICENSE, design/, .gitignore).",
+    description:
+      "Check Super & Hyper Open-Source repo readiness (AGENTS.md, LICENSE, design/LICENSE, .gitignore, pre-push hook).",
     inputSchema: {
       type: "object",
       properties: {
@@ -162,7 +192,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const requiredEntries = ["AGENTS.md", "LICENSE", ".gitignore", "design"];
+      const requiredEntries = ["AGENTS.md", "LICENSE", ".gitignore", "design", "design/LICENSE"];
 
       const checks: DoctorCheck[] = await Promise.all(
         requiredEntries.map(async (entry) => {
@@ -175,7 +205,22 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         }),
       );
 
-      const healthy = checks.every((check) => check.ok);
+      const hookPath = resolve(targetDir, ".git", "hooks", "pre-push");
+      const hookExists = await pathExists(hookPath);
+      const hookExecutable = hookExists ? await isExecutableFile(hookPath) : false;
+      checks.push({
+        name: ".git/hooks/pre-push",
+        ok: hookExists && hookExecutable,
+        detail: hookExists
+          ? hookExecutable
+            ? "installed"
+            : "present but not executable (run `super hooks install`)"
+          : "missing (run `super hooks install`)",
+        advisory: true,
+      });
+
+      const requiredChecks = checks.filter((check) => !check.advisory);
+      const healthy = requiredChecks.every((check) => check.ok);
       const report: DoctorReport = {
         targetDir,
         backend: ctx.backend.id,
@@ -183,11 +228,111 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         healthy,
       };
 
-      const passedCount = checks.filter((c) => c.ok).length;
+      const passedCount = requiredChecks.filter((c) => c.ok).length;
       return {
         ok: healthy,
-        summary: `Doctor: ${passedCount}/${checks.length} Manifesto checks passed in ${targetDir}`,
+        summary: `Doctor: ${passedCount}/${requiredChecks.length} Manifesto checks passed in ${targetDir}`,
         data: report,
+      };
+    },
+  },
+  {
+    name: "super_hooks",
+    cliCommand: "hooks",
+    description:
+      "Install or inspect a git pre-push secret-scanning hook running super scan (fallback: hypergit secret-check).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          description: "Hook action to run: install | status (defaults to install).",
+        },
+        path: {
+          type: "string",
+          description: "Target git repository directory (defaults to current working directory).",
+        },
+        force: {
+          type: "boolean",
+          description: "Overwrite an existing custom pre-push hook when true.",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const action =
+        typeof args.action === "string" && args.action.trim().length > 0
+          ? args.action.trim().toLowerCase()
+          : "install";
+      const force = Boolean(args.force);
+
+      if (action !== "install" && action !== "status") {
+        return {
+          ok: false,
+          summary: `Unsupported hooks action "${action}". Expected "install" or "status".`,
+          data: { targetDir, action, installed: false },
+        };
+      }
+
+      const gitDir = resolve(targetDir, ".git");
+      if (!(await pathExists(gitDir))) {
+        return {
+          ok: false,
+          summary: `No .git directory found in ${targetDir}. Initialize a git repository before managing hooks.`,
+          data: { targetDir, action, installed: false },
+        };
+      }
+
+      const hooksDir = resolve(gitDir, "hooks");
+      const hookPath = resolve(hooksDir, "pre-push");
+      const exists = await pathExists(hookPath);
+      const existingContent = exists ? await readFile(hookPath, "utf8").catch(() => "") : "";
+      const managed = exists && existingContent.includes(PRE_PUSH_HOOK_MARKER);
+      const executable = exists ? await isExecutableFile(hookPath) : false;
+
+      if (action === "status") {
+        const installed = exists && executable;
+        return {
+          ok: installed,
+          summary: installed
+            ? `Pre-push hook installed at ${hookPath} (${managed ? "managed by super-cli" : "custom hook"})`
+            : `Pre-push hook not installed at ${hookPath}`,
+          data: { targetDir, hookPath, installed, executable, managed },
+        };
+      }
+
+      if (exists && !managed && !force) {
+        return {
+          ok: false,
+          summary: `Refusing to overwrite existing custom pre-push hook at ${hookPath}. Re-run with --force to replace it.`,
+          data: {
+            targetDir,
+            hookPath,
+            installed: false,
+            overwritten: false,
+            customHookPresent: true,
+          },
+        };
+      }
+
+      await mkdir(hooksDir, { recursive: true });
+      await writeFile(hookPath, PRE_PUSH_HOOK_SCRIPT, { encoding: "utf8", mode: 0o755 });
+      if (process.platform !== "win32") {
+        await chmod(hookPath, 0o755);
+      }
+
+      return {
+        ok: true,
+        summary: `Installed executable pre-push secret-scan hook at ${hookPath}`,
+        data: {
+          targetDir,
+          hookPath,
+          installed: true,
+          executable: true,
+          managed: true,
+          overwritten: exists,
+        },
       };
     },
   },

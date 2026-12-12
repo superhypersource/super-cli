@@ -33,6 +33,7 @@ export interface DoctorCheck {
   name: string;
   ok: boolean;
   detail: string;
+  advisory?: boolean;
 }
 
 export interface DoctorReport {

@@ -19,7 +19,9 @@ async function seedRepoFixture(
     writeFile(join(repoDir, "AGENTS.md"), "# Agents\n", "utf8"),
     writeFile(join(repoDir, "LICENSE"), "MIT\n", "utf8"),
     writeFile(join(repoDir, ".gitignore"), "node_modules/\n", "utf8"),
-    mkdir(join(repoDir, "design"), { recursive: true }),
+    mkdir(join(repoDir, "design"), { recursive: true }).then(() =>
+      writeFile(join(repoDir, "design", "LICENSE"), "SPDX-License-Identifier: CC-BY-SA-4.0\n", "utf8"),
+    ),
   ]);
   if (options.mcpEntry) {
     const entryPath = join(repoDir, options.mcpEntry);
