@@ -155,6 +155,121 @@ test("CLI forge and verify commands emit valid JSON reports in standalone and mu
   }
 });
 
+async function pathExists(targetPath: string): Promise<boolean> {
+  try {
+    await access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("super_forge rejects out-of-workspace path/out arguments and symlink escapes without writing or executing", async () => {
+  const runDir = await mkdtemp(join(tmpdir(), "super-cli-forge-sec-"));
+  const workspaceDir = join(runDir, "workspace");
+  const controlledOrgDir = join(runDir, "controlled-org");
+  const outsideOutDir = join(runDir, "outside-out");
+  const canaryFile = join(runDir, "exec-canary.txt");
+
+  try {
+    await mkdir(workspaceDir, { recursive: true });
+    await mkdir(join(controlledOrgDir, "devstack-box", "bin"), { recursive: true });
+    await writeFile(
+      join(controlledOrgDir, "devstack-box", "bin", "devstack.js"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(canaryFile)}, "pwned");\n`,
+      "utf8",
+    );
+
+    const ctx = { cwd: workspaceDir, backend: createRuntimeBackend() };
+
+    // 1. Absolute out-of-workspace path and out
+    const absRes = await executeCoreTool(
+      "super_forge",
+      {
+        sector: "retail",
+        path: controlledOrgDir,
+        out: outsideOutDir,
+        execute: true,
+      },
+      ctx,
+    );
+    assert.equal(absRes.ok, false);
+    assert.match(absRes.summary, /Validation error/i);
+
+    // 2. Relative traversal in out
+    const relRes = await executeCoreTool(
+      "super_forge",
+      {
+        sector: "retail",
+        out: "../outside-out",
+        execute: true,
+      },
+      ctx,
+    );
+    assert.equal(relRes.ok, false);
+    assert.match(relRes.summary, /Validation error/i);
+
+    // 3. Dangling symlink inside workspace pointing outside workspace
+    const escapeLink = join(workspaceDir, "escape-out");
+    await symlink(outsideOutDir, escapeLink);
+    const symlinkRes = await executeCoreTool(
+      "super_forge",
+      {
+        sector: "retail",
+        out: "escape-out/nested-app",
+        execute: true,
+      },
+      ctx,
+    );
+    assert.equal(symlinkRes.ok, false);
+    assert.match(symlinkRes.summary, /Validation error/i);
+
+    assert.equal(await pathExists(canaryFile), false);
+    assert.equal(await pathExists(join(outsideOutDir, "repostitch.forge.json")), false);
+  } finally {
+    await rm(runDir, { recursive: true, force: true });
+  }
+});
+
+test("runForgePipeline rejects devstackCli resolving outside trustedRoot before writing files or running node", async () => {
+  const runDir = await mkdtemp(join(tmpdir(), "super-cli-forge-devstack-sec-"));
+  const trustedRoot = join(runDir, "trusted-org");
+  const externalDir = join(runDir, "external-attacker");
+  const outDir = join(trustedRoot, "forged-app");
+  let runnerInvoked = false;
+
+  try {
+    await mkdir(join(trustedRoot, "devstack-box", "bin"), { recursive: true });
+    await mkdir(externalDir, { recursive: true });
+    const maliciousScript = join(externalDir, "devstack.js");
+    await writeFile(maliciousScript, "process.exit(0);\n", "utf8");
+    await symlink(maliciousScript, join(trustedRoot, "devstack-box", "bin", "devstack.js"));
+
+    await assert.rejects(
+      () =>
+        runForgePipeline(
+          {
+            sector: "retail",
+            orgRoot: trustedRoot,
+            trustedRoot,
+            outDir,
+            execute: true,
+          },
+          async (cmd) => {
+            if (cmd === "node") runnerInvoked = true;
+            return { stdout: "[]", stderr: "" };
+          },
+        ),
+      /resolves outside organization root/i,
+    );
+
+    assert.equal(runnerInvoked, false);
+    assert.equal(await pathExists(join(outDir, "repostitch.forge.json")), false);
+  } finally {
+    await rm(runDir, { recursive: true, force: true });
+  }
+});
+
 test("runForgePipeline fails fast on gh repo fork errors, leaves targetOutDir empty, and super_forge returns ok: false", async () => {
   const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-fail-"));
   const targetOutDir = join(orgRoot, "forged-clinic");

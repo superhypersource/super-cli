@@ -26,12 +26,16 @@ import type {
 } from "../types.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
+export const MCP_TOOL_FORBIDDEN_CODE = -32001;
 
 export interface McpHandleOptions {
+  allowedTools?: ReadonlySet<string>;
   signal?: AbortSignal;
   sendNotification?: (frame: Record<string, unknown>) => void;
   onCancel?: (requestId: unknown, reason?: unknown) => void;
 }
+
+export type McpHandlerOptions = McpHandleOptions;
 
 export interface McpStdioServerOptions {
   input?: Readable;
@@ -196,19 +200,32 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
 
   server.setRequestHandler(SetLevelRequestSchema, async () => ({}));
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: CORE_TOOLS.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-    })),
-  }));
+  const allowedTools = options.allowedTools;
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const visibleTools = allowedTools
+      ? CORE_TOOLS.filter((tool) => allowedTools.has(tool.name))
+      : CORE_TOOLS;
+    return {
+      tools: visibleTools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      })),
+    };
+  });
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const toolName = request.params.name;
     const tool = findToolByName(toolName);
     if (!tool) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown or missing tool name: ${String(toolName)}`);
+    }
+    if (allowedTools && !allowedTools.has(toolName)) {
+      throw new McpError(
+        MCP_TOOL_FORBIDDEN_CODE as ErrorCode,
+        `Tool "${toolName}" is not allowed over this transport`,
+      );
     }
 
     const rawArgs = request.params.arguments;
