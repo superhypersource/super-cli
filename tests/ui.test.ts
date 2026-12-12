@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
 import { CORE_TOOLS } from "../src/core/tools.ts";
+import { MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 import { renderMissionControlHtml } from "../src/ui/dashboard.ts";
 import { createUiServer } from "../src/ui/server.ts";
 
@@ -133,7 +134,7 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
     });
     assert.equal(initRes.status, 200);
     const initJson = (await initRes.json()) as { result: { protocolVersion: string } };
-    assert.equal(initJson.result.protocolVersion, "2024-11-05");
+    assert.equal(initJson.result.protocolVersion, MCP_PROTOCOL_VERSION);
 
     // tools/list returns all 6 CORE_TOOLS with inputSchema
     const toolsRes = await fetch(`${baseUrl}/api/mcp`, {
