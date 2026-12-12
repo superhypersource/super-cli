@@ -25,6 +25,10 @@ const SECRET_RULES: SecretRule[] = [
   { name: "generic-bearer-secret", pattern: /\b(sk-[A-Za-z0-9]{24,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/ },
 ];
 
+const COMBINED_SECRET_PATTERN = new RegExp(
+  SECRET_RULES.map((rule) => `(?:${rule.pattern.source})`).join("|"),
+);
+
 function redactMatch(match: string): string {
   if (match.length <= 8) return "***";
   return `${match.slice(0, 4)}...${match.slice(-4)}`;
@@ -93,6 +97,7 @@ export function createRuntimeBackend(): RuntimeBackend {
 
         const content = await readFile(filePath, "utf8").catch(() => null);
         if (content === null || content.includes("\u0000")) continue;
+        if (!COMBINED_SECRET_PATTERN.test(content)) continue;
 
         const lines = content.split(/\r?\n/);
         for (let i = 0; i < lines.length; i += 1) {
