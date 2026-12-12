@@ -1,8 +1,94 @@
 import { execFile } from "node:child_process";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { isPathWithinBase, resolveRealPath } from "./paths.ts";
+
+export const FORGE_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
+
+interface ForgeConfirmationRecord {
+  planHash: Buffer;
+  expiresAt: number;
+}
+
+const forgeConfirmationTokens = new Map<string, ForgeConfirmationRecord>();
+
+function pruneExpiredConfirmationTokens(now: number): void {
+  for (const [token, record] of forgeConfirmationTokens.entries()) {
+    if (record.expiresAt <= now) {
+      forgeConfirmationTokens.delete(token);
+    }
+  }
+}
+
+function computeForgePlanHash(plan: {
+  sector: string;
+  query: string;
+  brand: string;
+  outDir: string;
+  orgRoot: string;
+}): Buffer {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([plan.sector, plan.query, plan.brand, plan.outDir, plan.orgRoot]),
+      "utf8",
+    )
+    .digest();
+}
+
+function issueForgeConfirmationToken(
+  planHash: Buffer,
+  ttlMs = FORGE_CONFIRMATION_TTL_MS,
+): { token: string; expiresAt: string } {
+  const now = Date.now();
+  pruneExpiredConfirmationTokens(now);
+  const token = randomBytes(24).toString("hex");
+  const expiresAt = now + ttlMs;
+  forgeConfirmationTokens.set(token, { planHash, expiresAt });
+  return { token, expiresAt: new Date(expiresAt).toISOString() };
+}
+
+function consumeForgeConfirmationToken(
+  rawToken: string | undefined,
+  expectedPlanHash: Buffer,
+): void {
+  const now = Date.now();
+  pruneExpiredConfirmationTokens(now);
+
+  if (typeof rawToken !== "string" || rawToken.trim().length === 0) {
+    throw new Error(
+      "Missing confirmation token: run super_forge in dry-run mode first and pass the returned confirmationToken for the exact same parameters.",
+    );
+  }
+
+  const token = rawToken.trim();
+  const record = forgeConfirmationTokens.get(token);
+  if (!record) {
+    throw new Error(
+      "Invalid or already-used confirmation token: run super_forge in dry-run mode to generate a fresh single-use confirmationToken.",
+    );
+  }
+
+  if (record.expiresAt <= now) {
+    forgeConfirmationTokens.delete(token);
+    throw new Error(
+      "Confirmation token has expired: run super_forge in dry-run mode to generate a fresh confirmationToken.",
+    );
+  }
+
+  if (
+    record.planHash.length !== expectedPlanHash.length ||
+    !timingSafeEqual(record.planHash, expectedPlanHash)
+  ) {
+    throw new Error(
+      "Confirmation token does not match the requested forge plan parameters: run dry-run again for these exact parameters.",
+    );
+  }
+
+  // Strictly single-use: consume token immediately before any mutation runs.
+  forgeConfirmationTokens.delete(token);
+}
 
 function sanitizeEnvValue(value: string): string {
   return value.replace(/[\r\n]+/g, "");
@@ -90,6 +176,7 @@ export interface ForgeInput {
   outDir?: string;
   orgRoot: string;
   execute?: boolean;
+  confirmationToken?: string;
 }
 
 export interface CommandRunner {
@@ -132,6 +219,8 @@ export async function runForgePipeline(
   mode: "dry-run" | "executed";
   sector: SectorBlueprint;
   brandName: string;
+  confirmationToken?: string;
+  confirmationExpiresAt?: string;
   stages: {
     discoverAndFork: {
       searchCommand: string;
@@ -156,6 +245,28 @@ export async function runForgePipeline(
   const brandName = sanitizeEnvValue(input.brand || `${blueprint.id}-studio`).trim() || `${blueprint.id}-studio`;
   const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
   const execute = Boolean(input.execute);
+  const targetOutDir = input.outDir ? resolve(input.outDir) : undefined;
+
+  const realOrgRoot = await resolveRealPath(input.orgRoot);
+  const canonicalOutDir = targetOutDir ? await resolveRealPath(targetOutDir) : "";
+  const planHash = computeForgePlanHash({
+    sector: blueprint.id,
+    query,
+    brand: brandName,
+    outDir: canonicalOutDir,
+    orgRoot: realOrgRoot,
+  });
+
+  let confirmationToken: string | undefined;
+  let confirmationExpiresAt: string | undefined;
+
+  if (execute) {
+    consumeForgeConfirmationToken(input.confirmationToken, planHash);
+  } else {
+    const issued = issueForgeConfirmationToken(planHash);
+    confirmationToken = issued.token;
+    confirmationExpiresAt = issued.expiresAt;
+  }
 
   const searchArgs = [
     "search",
@@ -209,10 +320,8 @@ export async function runForgePipeline(
 
   let writtenManifest: string | undefined;
   let containerExecuted = false;
-  const targetOutDir = input.outDir ? resolve(input.outDir) : undefined;
 
   if (execute && targetOutDir) {
-    const realOrgRoot = await resolveRealPath(input.orgRoot);
     const realDevstackCli = await resolveRealPath(devstackCli);
     if (!isPathWithinBase(realDevstackCli, realOrgRoot)) {
       throw new Error(
@@ -300,6 +409,7 @@ export async function runForgePipeline(
     mode: execute ? "executed" : "dry-run",
     sector: blueprint,
     brandName,
+    ...(confirmationToken ? { confirmationToken, confirmationExpiresAt } : {}),
     stages: {
       discoverAndFork: {
         searchCommand,

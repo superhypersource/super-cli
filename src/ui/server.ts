@@ -96,6 +96,13 @@ function validateApiRequest(
     }
   }
 
+  const secFetchSite = req.headers["sec-fetch-site"];
+  if (secFetchSite !== undefined) {
+    if (typeof secFetchSite !== "string" || secFetchSite.trim().toLowerCase() !== "same-origin") {
+      return "Forbidden: invalid Sec-Fetch-Site header";
+    }
+  }
+
   if (!isJsonContentType(req.headers["content-type"])) {
     return "Forbidden: Content-Type must be application/json";
   }

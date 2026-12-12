@@ -332,6 +332,19 @@ test("UI server rejects cross-origin, text/plain, invalid Host, and missing/bad 
         body,
       );
       assert.equal(forgedHostRes.statusCode, 403, `Expected 403 for forged Host on ${endpoint}`);
+
+      // 7. Cross-site Sec-Fetch-Site header
+      const crossSiteRes = await fetch(`${baseUrl}${endpoint}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: baseUrl,
+          "Sec-Fetch-Site": "cross-site",
+          [CSRF_HEADER_NAME]: csrfToken,
+        },
+        body,
+      });
+      assert.equal(crossSiteRes.status, 403, `Expected 403 for Sec-Fetch-Site: cross-site on ${endpoint}`);
     }
 
     assert.equal(backendInvoked, false, "Rejected requests must not invoke any tool");
@@ -530,7 +543,278 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
   assert.ok(demoHtml.includes('id="demo-mode-badge"'));
   assert.ok(demoHtml.includes("DEMO MODE"));
   assert.ok(demoHtml.includes("super://runtime"));
+  assert.ok(demoHtml.includes('id="forge-confirm-panel"'));
+  assert.ok(demoHtml.includes('id="forge-confirm-execute-btn"'));
   for (const tool of CORE_TOOLS) {
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
   }
+});
+
+test("UI server rejects payloads > 1 MiB under default limit with 413 and validates /api/run schema", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const server = createUiServer({
+    cwd: repoRoot,
+    backend: createRuntimeBackend(),
+  });
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = extractCsrfToken(html);
+    const headers = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "Sec-Fetch-Site": "same-origin",
+      [CSRF_HEADER_NAME]: csrfToken,
+    };
+
+    const overOneMiB = JSON.stringify({
+      tool: "super_status",
+      arguments: { padding: "a".repeat(1024 * 1024 + 64) },
+    });
+
+    const runLarge = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers,
+      body: overOneMiB,
+    });
+    assert.equal(runLarge.status, 413);
+
+    const mcpLarge = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers,
+      body: overOneMiB,
+    });
+    assert.equal(mcpLarge.status, 413);
+
+    // /api/run enforces shared schema validation (rejects unknown keys and wrong types)
+    const unknownPropRes = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ tool: "super_status", arguments: { unknownKey: true } }),
+    });
+    assert.equal(unknownPropRes.status, 400);
+    const unknownPropPayload = (await unknownPropRes.json()) as { ok: boolean; error: string };
+    assert.equal(unknownPropPayload.ok, false);
+    assert.match(unknownPropPayload.error, /unknown property/i);
+
+    const wrongTypeRes = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ tool: "super_mesh", arguments: { strict: "not-a-bool" } }),
+    });
+    assert.equal(wrongTypeRes.status, 400);
+    const wrongTypePayload = (await wrongTypeRes.json()) as { ok: boolean; error: string };
+    assert.equal(wrongTypePayload.ok, false);
+    assert.match(wrongTypePayload.error, /must be of type boolean/i);
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
+});
+
+test("Mission Control #run-all-btn never invokes mutating tools and super_forge requires explicit confirmation", async () => {
+  const { runInNewContext } = await import("node:vm");
+
+  // Verify CORE_TOOLS metadata declares readOnly/mutating on every tool
+  for (const tool of CORE_TOOLS) {
+    assert.equal(typeof tool.readOnly, "boolean", `Expected readOnly boolean on ${tool.name}`);
+    assert.equal(typeof tool.mutating, "boolean", `Expected mutating boolean on ${tool.name}`);
+    assert.equal(tool.readOnly, !tool.mutating);
+  }
+  assert.equal(CORE_TOOLS.find((t) => t.name === "super_forge")?.mutating, true);
+
+  const html = renderMissionControlHtml("/workspace/repo", { mode: "demo" });
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/i);
+  assert.ok(scriptMatch && scriptMatch[1], "Expected inline dashboard script");
+
+  // Minimal DOM harness to run the actual Mission Control script
+  class MockClassList {
+    private set = new Set<string>();
+    add(...names: string[]) {
+      names.forEach((n) => this.set.add(n));
+    }
+    remove(...names: string[]) {
+      names.forEach((n) => this.set.delete(n));
+    }
+    toggle(name: string, force?: boolean) {
+      if (force === undefined) {
+        if (this.set.has(name)) this.set.delete(name);
+        else this.set.add(name);
+      } else if (force) {
+        this.set.add(name);
+      } else {
+        this.set.delete(name);
+      }
+    }
+    contains(name: string) {
+      return this.set.has(name);
+    }
+  }
+
+  class MockElement {
+    id = "";
+    tagName: string;
+    value = "";
+    checked = false;
+    type = "";
+    required = false;
+    placeholder = "";
+    textContent = "";
+    innerHTML = "";
+    className = "";
+    style: Record<string, string> = {};
+    classList = new MockClassList();
+    children: MockElement[] = [];
+    attributes = new Map<string, string>();
+    listeners = new Map<string, Array<(e: unknown) => unknown>>();
+
+    constructor(tag: string, id = "") {
+      this.tagName = tag.toUpperCase();
+      this.id = id;
+    }
+
+    setAttribute(k: string, v: string) {
+      this.attributes.set(k, v);
+    }
+    getAttribute(k: string) {
+      return this.attributes.get(k) ?? null;
+    }
+    appendChild(child: MockElement) {
+      this.children.push(child);
+      return child;
+    }
+    addEventListener(event: string, fn: (e: unknown) => unknown) {
+      const list = this.listeners.get(event) ?? [];
+      list.push(fn);
+      this.listeners.set(event, list);
+    }
+    querySelectorAll() {
+      return this.children;
+    }
+    async dispatch(event: string) {
+      const list = this.listeners.get(event) ?? [];
+      for (const fn of list) {
+        await fn({ currentTarget: this, preventDefault() {} });
+      }
+    }
+  }
+
+  const elements = new Map<string, MockElement>();
+  const getEl = (id: string) => {
+    let el = elements.get(id);
+    if (!el) {
+      el = new MockElement("div", id);
+      if (id === "forge-confirm-panel") el.classList.add("hidden");
+      elements.set(id, el);
+    }
+    return el;
+  };
+  getEl("workspace-path").value = "/workspace/repo";
+
+  const dispatchedTools: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const sandbox: Record<string, unknown> = {
+    performance: { now: () => 0 },
+    document: {
+      getElementById: getEl,
+      querySelector: () => null,
+      createElement: (tag: string) => new MockElement(tag),
+    },
+    console,
+    Date,
+    JSON,
+    Object,
+    Array,
+    Boolean,
+    String,
+    Number,
+    Promise,
+    Error,
+  };
+
+  // Instrument simulateDemoTool after script loads by wrapping it via a small hook
+  const instrumentedScript = `${scriptMatch[1]}
+    const __origSimTool = simulateDemoTool;
+    simulateDemoTool = function(name, args) {
+      __onToolCall(name, args || {});
+      return __origSimTool(name, args);
+    };
+    globalThis.__testHooks = {
+      setActiveTool(name) {
+        activeToolName = name;
+        mcpSelectEl.value = name;
+        renderToolForm(getToolByName(name));
+      },
+      setActiveCliTool(name) {
+        activeCliToolName = name;
+      },
+      setForgeExecute(val) {
+        const tool = getToolByName('super_forge');
+        const state = getFormState(tool);
+        state.execute = Boolean(val);
+        syncRawEditorFromForm();
+      },
+      getPendingForgePlan() {
+        return pendingForgePlan;
+      },
+    };
+  `;
+  sandbox.__onToolCall = (name: string, args: Record<string, unknown>) => {
+    dispatchedTools.push({ name, args: { ...args } });
+  };
+
+  runInNewContext(instrumentedScript, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const hooks = sandbox.__testHooks as Record<string, (...a: unknown[]) => unknown>;
+  // Select super_forge in both CLI tab and MCP Tools inspector with execute: true
+  hooks.setActiveCliTool("super_forge");
+  hooks.setActiveTool("super_forge");
+  hooks.setForgeExecute(true);
+  dispatchedTools.length = 0;
+
+  // Click #run-all-btn: must NEVER invoke super_forge or any mutating tool
+  await getEl("run-all-btn").dispatch("click");
+  assert.ok(
+    !dispatchedTools.some((c) => c.name === "super_forge" || c.name === "super_mesh_run"),
+    `Expected #run-all-btn to never invoke mutating tools, got: ${JSON.stringify(dispatchedTools)}`,
+  );
+  assert.ok(dispatchedTools.some((c) => c.name === "super_status"));
+  assert.ok(dispatchedTools.some((c) => c.name === "super_doctor"));
+  assert.ok(dispatchedTools.some((c) => c.name === "super_secret_scan"));
+
+  // Now click #send-mcp-btn with super_forge execute: true -> must intercept and run dry-run first
+  dispatchedTools.length = 0;
+  await getEl("send-mcp-btn").dispatch("click");
+  assert.equal(dispatchedTools.length, 1);
+  assert.equal(dispatchedTools[0].name, "super_forge");
+  assert.equal(dispatchedTools[0].args.execute, false, "First click must run dry-run, not live execute");
+  assert.equal(
+    getEl("forge-confirm-panel").classList.contains("hidden"),
+    false,
+    "Dry-run confirmation panel must become visible",
+  );
+  assert.ok(
+    getEl("forge-plan-summary").textContent.includes("gh search repos"),
+    "Confirmation panel must show dry-run plan summary",
+  );
+
+  // Clicking #forge-confirm-execute-btn sends live execute: true with the dry-run confirmationToken
+  dispatchedTools.length = 0;
+  await getEl("forge-confirm-execute-btn").dispatch("click");
+  assert.equal(dispatchedTools.length, 1);
+  assert.equal(dispatchedTools[0].name, "super_forge");
+  assert.equal(dispatchedTools[0].args.execute, true);
+  assert.equal(typeof dispatchedTools[0].args.confirmationToken, "string");
+  assert.ok((dispatchedTools[0].args.confirmationToken as string).length > 0);
+  assert.equal(
+    getEl("forge-confirm-panel").classList.contains("hidden"),
+    true,
+    "Confirmation panel must hide after confirmation",
+  );
 });
