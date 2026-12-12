@@ -15,7 +15,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
-import { CORE_TOOLS, executeCoreTool, findToolByName } from "../core/tools.ts";
+import { CORE_TOOLS, executeCoreTool, findToolByName, PathContainmentError } from "../core/tools.ts";
 import type {
   JsonRpcId,
   JsonRpcResponse,
@@ -324,6 +324,9 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
         isError: !result.ok,
       };
     } catch (err) {
+      if (err instanceof PathContainmentError) {
+        throw new McpError(ErrorCode.InvalidParams, err.message, { code: err.code });
+      }
       if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
         throw err;
       }

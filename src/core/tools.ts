@@ -1,7 +1,6 @@
-import { access, readdir } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
+import { access, lstat, readdir, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { runForgePipeline } from "./forge.ts";
-import { assertPathWithinBase } from "./paths.ts";
 import { probeMeshNode, runMeshWorkflow } from "../mcp/orchestrator.ts";
 import type {
   CoreToolDefinition,
@@ -54,11 +53,133 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-function resolveTargetDir(rawPath: unknown, fallbackCwd: string): string {
-  if (typeof rawPath === "string" && rawPath.trim().length > 0) {
-    return resolve(fallbackCwd, rawPath.trim());
+export class PathContainmentError extends Error {
+  readonly code = "PATH_CONTAINMENT_ERROR";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "PathContainmentError";
   }
-  return fallbackCwd;
+}
+
+function isPathContained(canonicalRoot: string, canonicalTarget: string): boolean {
+  const rel = relative(canonicalRoot, canonicalTarget);
+  if (rel === "") return true;
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return false;
+  }
+  return true;
+}
+
+async function resolveCanonicalPath(targetPath: string, rawLabel: string): Promise<string> {
+  const absoluteTarget = resolve(targetPath);
+  const missingSegments: string[] = [];
+  let current = absoluteTarget;
+
+  while (true) {
+    try {
+      const canonicalExisting = await realpath(current);
+      return missingSegments.length === 0
+        ? canonicalExisting
+        : resolve(canonicalExisting, ...missingSegments.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT") {
+        throw err;
+      }
+
+      try {
+        const stats = await lstat(current);
+        if (stats.isSymbolicLink()) {
+          throw new PathContainmentError(
+            `Path "${rawLabel}" traverses a dangling symlink and cannot be verified for workspace containment.`,
+          );
+        }
+      } catch (lstatErr) {
+        if (lstatErr instanceof PathContainmentError) {
+          throw lstatErr;
+        }
+      }
+
+      const parent = dirname(current);
+      if (parent === current) {
+        return resolve(current, ...missingSegments.reverse());
+      }
+      missingSegments.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Resolves a caller-supplied path and verifies that its canonical realpath
+ * remains strictly contained within the canonical workspace root (`allowedBaseDir ?? rootCwd`).
+ */
+export async function resolveContainedPath(
+  rawPath: unknown,
+  rootCwd: string,
+  paramName = "path",
+  allowedBaseDir?: string,
+): Promise<string> {
+  const resolvedCwd = resolve(rootCwd);
+  const resolvedBase = resolve(allowedBaseDir ?? rootCwd);
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = await realpath(resolvedBase);
+  } catch {
+    throw new PathContainmentError(
+      `Workspace root does not exist or is inaccessible: ${allowedBaseDir ?? rootCwd}`,
+    );
+  }
+
+  if (rawPath === undefined || rawPath === null) {
+    const canonicalCwd = await resolveCanonicalPath(resolvedCwd, rootCwd);
+    if (!isPathContained(canonicalRoot, canonicalCwd)) {
+      throw new PathContainmentError(
+        `Path containment violation for "${paramName}": "${rootCwd}" resolves outside the configured workspace root.`,
+      );
+    }
+    return canonicalCwd;
+  }
+
+  if (typeof rawPath !== "string") {
+    throw new PathContainmentError(
+      `Invalid "${paramName}": expected a string path within the workspace root.`,
+    );
+  }
+
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    const canonicalCwd = await resolveCanonicalPath(resolvedCwd, rootCwd);
+    if (!isPathContained(canonicalRoot, canonicalCwd)) {
+      throw new PathContainmentError(
+        `Path containment violation for "${paramName}": "${rootCwd}" resolves outside the configured workspace root.`,
+      );
+    }
+    return canonicalCwd;
+  }
+
+  if (trimmed.includes("\u0000")) {
+    throw new PathContainmentError(`Invalid "${paramName}": null bytes are not allowed.`);
+  }
+
+  const candidate = resolve(resolvedCwd, trimmed);
+  const canonicalTarget = await resolveCanonicalPath(candidate, trimmed);
+
+  if (!isPathContained(canonicalRoot, canonicalTarget)) {
+    throw new PathContainmentError(
+      `Path containment violation for "${paramName}": "${trimmed}" resolves outside the configured workspace root.`,
+    );
+  }
+
+  return canonicalTarget;
+}
+
+function hasProvidedPathArg(value: unknown): boolean {
+  if (typeof value === "string") {
+    return value.trim().length > 0;
+  }
+  return value !== undefined && value !== null;
 }
 
 async function findMcpEntryPath(dir: string, name: string): Promise<string | null> {
@@ -197,7 +318,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir);
       const requiredEntries: ReadonlyArray<{ name: string; remediation: string }> = [
         {
           name: "AGENTS.md",
@@ -266,7 +387,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir);
       const report = await ctx.backend.scanSecrets(targetDir);
       return {
         ok: report.passed,
@@ -308,10 +429,10 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const explicitDir =
-        typeof args.path === "string" && args.path.trim()
-          ? resolve(ctx.cwd, args.path.trim())
-          : null;
+      const canonicalCwd = await resolveContainedPath(undefined, ctx.cwd, "path", ctx.allowedBaseDir);
+      const explicitDir = hasProvidedPathArg(args.path)
+        ? await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir)
+        : null;
       const shouldProbe = Boolean(args.probe);
       const probeTimeoutMs =
         typeof args.probeTimeoutMs === "number" && Number.isFinite(args.probeTimeoutMs) && args.probeTimeoutMs > 0
@@ -328,10 +449,10 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         if (explicitIsRepo) {
           standaloneRepoDir = explicitDir;
         }
-      } else if (await hasKnownOrgRepoChildren(ctx.cwd)) {
-        orgRoot = ctx.cwd;
-      } else {
-        const activeRepoRoot = await resolveActiveRepoRoot(ctx.cwd);
+      } else if (await hasKnownOrgRepoChildren(canonicalCwd)) {
+        orgRoot = canonicalCwd;
+      } else if (ctx.allowParentOrgDiscovery) {
+        const activeRepoRoot = await resolveActiveRepoRoot(canonicalCwd);
         const parentDir = dirname(activeRepoRoot);
         const activeName = basename(activeRepoRoot);
         if (parentDir !== activeRepoRoot && (await hasSiblingOrgNodes(parentDir, activeName))) {
@@ -340,8 +461,13 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           orgRoot = activeRepoRoot;
           standaloneRepoDir = activeRepoRoot;
         } else {
-          orgRoot = ctx.cwd;
+          orgRoot = canonicalCwd;
         }
+      } else if (await isRepositoryRoot(canonicalCwd)) {
+        orgRoot = canonicalCwd;
+        standaloneRepoDir = canonicalCwd;
+      } else {
+        orgRoot = canonicalCwd;
       }
 
       const inspectOpts = { probe: shouldProbe, probeTimeoutMs, signal: ctx.signal };
@@ -457,12 +583,19 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         });
       }
 
-      const explicitRoot =
-        typeof args.path === "string" && args.path.trim()
-          ? resolve(ctx.cwd, args.path.trim())
-          : (await hasKnownOrgRepoChildren(ctx.cwd))
-            ? ctx.cwd
-            : dirname(await resolveActiveRepoRoot(ctx.cwd));
+      const canonicalCwd = await resolveContainedPath(undefined, ctx.cwd, "path", ctx.allowedBaseDir);
+      let explicitRoot: string;
+      if (hasProvidedPathArg(args.path)) {
+        explicitRoot = await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir);
+      } else if (await hasKnownOrgRepoChildren(canonicalCwd)) {
+        explicitRoot = canonicalCwd;
+      } else if (ctx.allowParentOrgDiscovery) {
+        const activeRepoRoot = await resolveActiveRepoRoot(canonicalCwd);
+        const parentDir = dirname(activeRepoRoot);
+        explicitRoot = parentDir !== activeRepoRoot ? parentDir : activeRepoRoot;
+      } else {
+        explicitRoot = canonicalCwd;
+      }
 
       const result = await runMeshWorkflow(
         {
@@ -515,11 +648,14 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir);
+      const orgRootDir = hasProvidedPathArg(args.orgRoot)
+        ? await resolveContainedPath(args.orgRoot, ctx.cwd, "orgRoot", ctx.allowedBaseDir)
+        : undefined;
       const [doctor, secretScan, mesh] = await Promise.all([
         executeCoreTool("super_doctor", { path: targetDir }, ctx),
         executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
-        executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
+        executeCoreTool("super_mesh", orgRootDir ? { path: orgRootDir } : {}, ctx),
       ]);
 
       const allPassed = doctor.ok && secretScan.ok && mesh.ok;
@@ -572,29 +708,19 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const allowedBase = ctx.allowedBaseDir ? resolve(ctx.allowedBaseDir) : resolve(ctx.cwd);
-      const hasExplicitPath = typeof args.path === "string" && args.path.trim().length > 0;
-      const hasExplicitOut = typeof args.out === "string" && args.out.trim().length > 0;
+      const canonicalCwd = await resolveContainedPath(undefined, ctx.cwd, "path", ctx.allowedBaseDir);
+      const canonicalBase = ctx.allowedBaseDir
+        ? await resolveContainedPath(undefined, ctx.allowedBaseDir, "path", ctx.allowedBaseDir)
+        : canonicalCwd;
+      const hasExplicitPath = hasProvidedPathArg(args.path);
+      const candidateOrg = await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir);
+      const outDir = hasProvidedPathArg(args.out)
+        ? await resolveContainedPath(args.out, ctx.cwd, "out", ctx.allowedBaseDir)
+        : undefined;
 
-      let candidateOrg: string;
-      let validatedOutDir: string | undefined;
-      try {
-        candidateOrg = hasExplicitPath
-          ? await assertPathWithinBase(args.path as string, ctx.cwd, allowedBase, "path")
-          : resolve(ctx.cwd);
-        if (hasExplicitOut) {
-          validatedOutDir = await assertPathWithinBase(args.out as string, ctx.cwd, allowedBase, "out");
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return {
-          ok: false,
-          summary: `Validation error: ${message}`,
-          data: { error: message },
-        };
-      }
-
-      const activeRepoRoot = await resolveActiveRepoRoot(ctx.cwd);
+      const activeRepoRoot = ctx.allowParentOrgDiscovery
+        ? await resolveActiveRepoRoot(canonicalCwd)
+        : canonicalCwd;
       const activeIsRepo = await isRepositoryRoot(activeRepoRoot);
 
       let orgRoot = candidateOrg;
@@ -606,11 +732,12 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         orgRoot = candidateOrg;
       } else if (
         !hasExplicitPath &&
+        ctx.allowParentOrgDiscovery &&
         dirname(candidateOrg) !== candidateOrg &&
         (await hasSiblingOrgNodes(dirname(candidateOrg), basename(candidateOrg)))
       ) {
         orgRoot = dirname(candidateOrg);
-      } else if (!hasExplicitPath && activeIsRepo) {
+      } else if (!hasExplicitPath && activeIsRepo && isPathContained(canonicalBase, activeRepoRoot)) {
         orgRoot = activeRepoRoot;
       }
 
@@ -623,7 +750,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             sector: typeof args.sector === "string" ? args.sector : undefined,
             query: typeof args.query === "string" ? args.query : undefined,
             brand: typeof args.brand === "string" ? args.brand : undefined,
-            outDir: validatedOutDir,
+            outDir,
             orgRoot,
             execute: requestedExecute,
           },
@@ -642,22 +769,25 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         };
       }
 
-      const defaultVerifyTarget = activeIsRepo
-        ? activeRepoRoot
-        : (await pathExists(resolve(orgRoot, "super-cli")))
-          ? resolve(orgRoot, "super-cli")
-          : ctx.cwd;
+      const defaultVerifyTarget =
+        activeIsRepo && isPathContained(canonicalBase, activeRepoRoot)
+          ? activeRepoRoot
+          : (await pathExists(resolve(orgRoot, "super-cli"))) &&
+              isPathContained(canonicalBase, resolve(orgRoot, "super-cli"))
+            ? resolve(orgRoot, "super-cli")
+            : canonicalCwd;
 
       const verifyTarget =
         forgeReport.stages.containerize.executed && forgeReport.stages.containerize.outputDir
           ? forgeReport.stages.containerize.outputDir
           : defaultVerifyTarget;
 
-      const verify = await executeCoreTool(
-        "super_verify",
-        { path: verifyTarget, orgRoot },
-        ctx,
-      );
+      const verifyArgs: Record<string, unknown> = { path: verifyTarget };
+      if (isPathContained(canonicalBase, orgRoot)) {
+        verifyArgs.orgRoot = orgRoot;
+      }
+
+      const verify = await executeCoreTool("super_verify", verifyArgs, ctx);
 
       const discoverOk = forgeReport.stages.discoverAndFork.forkTargets.every(
         (target) =>
@@ -665,7 +795,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       );
       const containerizeOk =
         !requestedExecute ||
-        !validatedOutDir ||
+        !outDir ||
         (forgeReport.stages.containerize.executed &&
           Boolean(forgeReport.stages.stitchAssembly.writtenManifest));
       const overallOk = discoverOk && containerizeOk && verify.ok;
