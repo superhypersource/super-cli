@@ -5,7 +5,14 @@ import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
 import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
 import { startMcpStdioServer } from "./mcp/server.ts";
 import { startUiServer } from "./ui/server.ts";
-import type { ToolContext } from "./types.ts";
+import type {
+  DoctorReport,
+  MeshReport,
+  SecretScanReport,
+  ToolContext,
+  ToolExecutionResult,
+  VerifyReport,
+} from "./types.ts";
 
 export interface ParsedCliArgs {
   command: string;
@@ -14,6 +21,7 @@ export interface ParsedCliArgs {
   version: boolean;
   execute: boolean;
   strict: boolean;
+  probe: boolean;
   path?: string;
   port?: number;
   sector?: string;
@@ -36,6 +44,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     version: false,
     execute: false,
     strict: false,
+    probe: false,
   };
 
   let commandSet = false;
@@ -51,6 +60,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.execute = true;
     } else if (token === "--strict") {
       parsed.strict = true;
+    } else if (token === "--probe") {
+      parsed.probe = true;
     } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -111,10 +122,120 @@ export function formatHelpText(): string {
     "  --out <dir>        Output directory for `forge`",
     "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
     "  --strict           Require multi-node MCP mesh validation in `mesh`",
+    "  --probe            Perform live stdio MCP 2025-03-26 handshakes in `mesh`",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
     "  --help, -h         Show this help message",
   ].join("\n");
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isDoctorReport(data: unknown): data is DoctorReport {
+  return isObjectRecord(data) && Array.isArray(data.checks);
+}
+
+function isSecretScanReport(data: unknown): data is SecretScanReport {
+  return isObjectRecord(data) && Array.isArray(data.findings) && typeof data.filesScanned === "number";
+}
+
+function isMeshReport(data: unknown): data is MeshReport {
+  return isObjectRecord(data) && Array.isArray(data.nodes) && Array.isArray(data.nextActions);
+}
+
+function isVerifyReport(data: unknown): data is VerifyReport {
+  return (
+    isObjectRecord(data) &&
+    isDoctorReport(data.doctor) &&
+    isSecretScanReport(data.secretScan) &&
+    isMeshReport(data.mesh)
+  );
+}
+
+function formatDoctorLines(report: DoctorReport): string[] {
+  const lines: string[] = [];
+  for (const check of report.checks) {
+    const badge = check.ok ? "PASS" : "FAIL";
+    lines.push(`  [${badge}] ${check.name} (${check.detail})`);
+    if (!check.ok && check.remediation) {
+      lines.push(`         Fix: ${check.remediation}`);
+    }
+  }
+  return lines;
+}
+
+function formatSecretScanLines(report: SecretScanReport, includePassRow: boolean): string[] {
+  if (report.findings.length === 0) {
+    return includePassRow
+      ? [`  [PASS] 0 findings (${report.filesScanned} files scanned)`]
+      : [];
+  }
+
+  const lines = report.findings.map(
+    (finding) => `  [FINDING] ${finding.file}:${finding.line} [${finding.rule}] ${finding.preview}`,
+  );
+  lines.push("  Fix: Remove or rotate flagged secrets and exclude sensitive files via .gitignore.");
+  return lines;
+}
+
+function formatMeshLines(report: MeshReport): string[] {
+  const lines: string[] = [];
+  if (report.nodes.length === 0) {
+    lines.push(`  No nodes discovered in ${report.orgRoot}`);
+  } else {
+    for (const node of report.nodes) {
+      const badge = node.mcpReady && node.manifestoReady ? "READY" : "WARN";
+      const mcpStatus = node.mcpReady ? "ready" : "missing";
+      const manifestoStatus = node.manifestoReady ? "ready" : "incomplete";
+      lines.push(`  [${badge}] ${node.name} — MCP: ${mcpStatus}, Manifesto: ${manifestoStatus}`);
+    }
+  }
+
+  if (report.nextActions.length > 0) {
+    lines.push("  Next actions:");
+    for (const action of report.nextActions) {
+      lines.push(`    - ${action}`);
+    }
+  }
+
+  return lines;
+}
+
+export function formatCliResult(toolName: string, result: ToolExecutionResult): string {
+  if (toolName === "super_doctor" && isDoctorReport(result.data)) {
+    const lines = [result.summary, ...formatDoctorLines(result.data)];
+    return lines.join("\n");
+  }
+
+  if (toolName === "super_secret_scan" && isSecretScanReport(result.data)) {
+    const lines = [result.summary, ...formatSecretScanLines(result.data, false)];
+    return lines.join("\n");
+  }
+
+  if (toolName === "super_mesh" && isMeshReport(result.data)) {
+    const lines = [result.summary, ...formatMeshLines(result.data)];
+    return lines.join("\n");
+  }
+
+  if (toolName === "super_verify" && isVerifyReport(result.data)) {
+    const lines = [
+      result.summary,
+      "",
+      "Doctor:",
+      ...formatDoctorLines(result.data.doctor),
+      "",
+      "Secret Scan:",
+      ...formatSecretScanLines(result.data.secretScan, true),
+      "",
+      "Neural Mesh:",
+      ...formatMeshLines(result.data.mesh),
+    ];
+    return lines.join("\n");
+  }
+
+  return result.summary;
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
@@ -176,12 +297,24 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.out) toolArgs.out = args.out;
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;
-  const result = await tool.execute(toolArgs, ctx);
+  if (args.probe) toolArgs.probe = true;
+  let result: ToolExecutionResult;
+  try {
+    result = await tool.execute(toolArgs, ctx);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (args.json) {
+      io.stdout(JSON.stringify({ ok: false, summary: message, error: message }, null, 2));
+    } else {
+      io.stderr(`Error: ${message}`);
+    }
+    return 1;
+  }
 
   if (args.json) {
     io.stdout(JSON.stringify(result, null, 2));
   } else {
-    io.stdout(result.summary);
+    io.stdout(formatCliResult(tool.name, result));
   }
 
   return result.ok ? 0 : 1;
