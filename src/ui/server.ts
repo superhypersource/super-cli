@@ -174,10 +174,9 @@ export function createUiServer(ctx: ToolContext, options: UiServerOptions = {}):
         return;
       }
 
+      let body: unknown;
       try {
-        const body = await readJsonBody(req, maxBodyBytes);
-        const response = await handleMcpMessage(body, ctx);
-        sendJson(res, 200, response);
+        body = await readJsonBody(req, maxBodyBytes);
       } catch (err) {
         if (err instanceof PayloadTooLargeError) {
           sendJson(res, 413, {
@@ -191,6 +190,30 @@ export function createUiServer(ctx: ToolContext, options: UiServerOptions = {}):
           jsonrpc: "2.0",
           id: null,
           error: { code: -32700, message: "Parse error" },
+        });
+        return;
+      }
+
+      try {
+        const response = await handleMcpMessage(body, ctx);
+        sendJson(res, 200, response);
+      } catch (err) {
+        const reqId =
+          typeof body === "object" &&
+          body !== null &&
+          !Array.isArray(body) &&
+          "id" in body &&
+          (typeof (body as { id: unknown }).id === "string" ||
+            typeof (body as { id: unknown }).id === "number")
+            ? (body as { id: string | number }).id
+            : null;
+        sendJson(res, 500, {
+          jsonrpc: "2.0",
+          id: reqId,
+          error: {
+            code: -32603,
+            message: err instanceof Error ? err.message : "Internal error",
+          },
         });
       }
       return;
