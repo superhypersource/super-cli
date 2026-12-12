@@ -133,7 +133,7 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
     });
     assert.equal(initRes.status, 200);
     const initJson = (await initRes.json()) as { result: { protocolVersion: string } };
-    assert.equal(initJson.result.protocolVersion, "2024-11-05");
+    assert.equal(initJson.result.protocolVersion, "2025-03-26");
 
     // tools/list returns all 6 CORE_TOOLS with inputSchema
     const toolsRes = await fetch(`${baseUrl}/api/mcp`, {
