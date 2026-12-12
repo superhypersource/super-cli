@@ -1,6 +1,7 @@
 import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
+import { assertPathWithinBase } from "./paths.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
@@ -408,7 +409,28 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const candidateOrg = resolveTargetDir(args.path, ctx.cwd);
+      const allowedBase = ctx.allowedBaseDir ? resolve(ctx.allowedBaseDir) : resolve(ctx.cwd);
+      const hasExplicitPath = typeof args.path === "string" && args.path.trim().length > 0;
+      const hasExplicitOut = typeof args.out === "string" && args.out.trim().length > 0;
+
+      let candidateOrg: string;
+      let validatedOutDir: string | undefined;
+      try {
+        candidateOrg = hasExplicitPath
+          ? await assertPathWithinBase(args.path as string, ctx.cwd, allowedBase, "path")
+          : resolve(ctx.cwd);
+        if (hasExplicitOut) {
+          validatedOutDir = await assertPathWithinBase(args.out as string, ctx.cwd, allowedBase, "out");
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Validation error: ${message}`,
+          data: { error: message },
+        };
+      }
+
       const activeRepoRoot = await resolveActiveRepoRoot(ctx.cwd);
       const activeIsRepo = await isRepositoryRoot(activeRepoRoot);
 
@@ -420,17 +442,16 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       } else if (await hasKnownOrgRepoChildren(candidateOrg)) {
         orgRoot = candidateOrg;
       } else if (
+        !hasExplicitPath &&
         dirname(candidateOrg) !== candidateOrg &&
         (await hasSiblingOrgNodes(dirname(candidateOrg), basename(candidateOrg)))
       ) {
         orgRoot = dirname(candidateOrg);
-      } else if (activeIsRepo) {
+      } else if (!hasExplicitPath && activeIsRepo) {
         orgRoot = activeRepoRoot;
       }
 
       const requestedExecute = Boolean(args.execute);
-      const requestedOutDir =
-        typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined;
 
       let forgeReport: Awaited<ReturnType<typeof runForgePipeline>>;
       try {
@@ -439,7 +460,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             sector: typeof args.sector === "string" ? args.sector : undefined,
             query: typeof args.query === "string" ? args.query : undefined,
             brand: typeof args.brand === "string" ? args.brand : undefined,
-            outDir: requestedOutDir,
+            outDir: validatedOutDir,
             orgRoot,
             execute: requestedExecute,
           },
@@ -481,7 +502,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       );
       const containerizeOk =
         !requestedExecute ||
-        !requestedOutDir ||
+        !validatedOutDir ||
         (forgeReport.stages.containerize.executed &&
           Boolean(forgeReport.stages.stitchAssembly.writtenManifest));
       const overallOk = discoverOk && containerizeOk && verify.ok;
