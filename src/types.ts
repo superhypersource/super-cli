@@ -214,6 +214,8 @@ export interface CoreToolDefinition {
   name: string;
   cliCommand: string;
   description: string;
+  readOnly: boolean;
+  mutating: boolean;
   inputSchema: ToolJsonSchema;
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolExecutionResult>;
 }
