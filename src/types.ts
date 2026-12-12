@@ -196,6 +196,7 @@ export interface ToolContext {
   emitProgress?: (update: McpProgressUpdate) => void;
   emitLog?: (entry: McpLogEntry) => void;
   mesh?: MeshEnvelope;
+  allowedBaseDir?: string;
   commandRunner?: (
     cmd: string,
     args: string[],
