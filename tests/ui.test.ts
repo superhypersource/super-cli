@@ -62,10 +62,15 @@ test("UI server serves Mission Control HTML and executes live tools + MCP calls"
         arguments: { sector: "retail", query: "--unknown-flag-marker", execute: true },
       }),
     });
-    assert.equal(badForgeRes.status, 400);
-    const badForgePayload = (await badForgeRes.json()) as { ok: boolean; error: string };
+    assert.equal(badForgeRes.status, 200);
+    const badForgePayload = (await badForgeRes.json()) as {
+      ok: boolean;
+      summary: string;
+      data?: { error?: string };
+    };
     assert.equal(badForgePayload.ok, false);
-    assert.match(badForgePayload.error, /Invalid forge search query/);
+    assert.match(badForgePayload.summary, /Invalid forge search query/);
+    assert.match(badForgePayload.data?.error ?? "", /Invalid forge search query/);
 
     for (const { tool, args } of [
       { tool: "super_mesh", args: { path: repoRoot, strict: false } },

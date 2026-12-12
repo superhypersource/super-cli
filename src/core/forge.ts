@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -198,26 +198,18 @@ export async function runForgePipeline(
   const forkTargets: Array<{ repo: string; forkCommand: string; status: string }> = [];
 
   if (execute) {
-    try {
-      const searchRes = await runner("gh", searchArgs, input.orgRoot);
-      const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
-      const safeRepos = filterPermissiveRepos(rawList)
-        .filter((repo) => isValidRepoSlug(repo.fullName))
-        .slice(0, 2);
-      for (const candidate of safeRepos) {
-        const forkArgs = ["repo", "fork", "--org", "superhypersource", "--clone=false", "--", candidate.fullName];
-        await runner("gh", forkArgs, input.orgRoot);
-        forkTargets.push({
-          repo: candidate.fullName,
-          forkCommand: `gh ${forkArgs.join(" ")}`,
-          status: "forked-to-superhypersource",
-        });
-      }
-    } catch (err) {
+    const searchRes = await runner("gh", searchArgs, input.orgRoot);
+    const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
+    const safeRepos = filterPermissiveRepos(rawList)
+      .filter((repo) => isValidRepoSlug(repo.fullName))
+      .slice(0, 2);
+    for (const candidate of safeRepos) {
+      const forkArgs = ["repo", "fork", "--org", "superhypersource", "--clone=false", "--", candidate.fullName];
+      await runner("gh", forkArgs, input.orgRoot);
       forkTargets.push({
-        repo: "github-discovery",
-        forkCommand: searchCommand,
-        status: `skipped: ${err instanceof Error ? err.message : String(err)}`,
+        repo: candidate.fullName,
+        forkCommand: `gh ${forkArgs.join(" ")}`,
+        status: "forked-to-superhypersource",
       });
     }
   } else {
@@ -242,53 +234,80 @@ export async function runForgePipeline(
   const targetOutDir = input.outDir ? resolve(input.outDir) : undefined;
 
   if (execute && targetOutDir) {
-    await mkdir(targetOutDir, { recursive: true });
-    const manifestPath = resolve(targetOutDir, "repostitch.forge.json");
-    await writeFile(
-      manifestPath,
-      JSON.stringify(
-        {
-          productName: brandName,
-          sector: blueprint.id,
-          repostitchPreset: blueprint.repostitchPreset,
-          recommendedModules: blueprint.recommendedModules,
-          whiteLabelEnv,
-          forkedRepos: forkTargets.map((f) => f.repo),
-        },
-        null,
-        2,
-      ) + "\n",
-      "utf8",
-    );
-    writtenManifest = manifestPath;
+    const targetParent = dirname(targetOutDir);
+    const targetName = basename(targetOutDir);
+    await mkdir(targetParent, { recursive: true });
+    const stagingParent = await mkdtemp(resolve(targetParent, ".super-forge-stage-"));
+    const stagingDir = resolve(stagingParent, targetName);
+    const backupDir = resolve(stagingParent, ".backup");
+    let movedExistingToBackup = false;
 
-    // Seed README & .env.example before running devstack-box --scan --write
-    await writeFile(
-      resolve(targetOutDir, ".env.example"),
-      Object.entries(whiteLabelEnv)
-        .map(([k, v]) => `${k}=${v}`)
-        .join("\n") + "\n",
-      "utf8",
-    );
+    try {
+      await mkdir(stagingDir, { recursive: true });
+      const stagedManifestPath = resolve(stagingDir, "repostitch.forge.json");
+      await writeFile(
+        stagedManifestPath,
+        JSON.stringify(
+          {
+            productName: brandName,
+            sector: blueprint.id,
+            repostitchPreset: blueprint.repostitchPreset,
+            recommendedModules: blueprint.recommendedModules,
+            whiteLabelEnv,
+            forkedRepos: forkTargets.map((f) => f.repo),
+          },
+          null,
+          2,
+        ) + "\n",
+        "utf8",
+      );
 
-    const devstackArgs = [
-      devstackCli,
-      "--pack",
-      blueprint.devstackPack,
-      "--brand",
-      brandName,
-      "--name",
-      basename(targetOutDir),
-      "--out",
-      dirname(targetOutDir),
-      "--force",
-    ];
-    await runner("node", devstackArgs, input.orgRoot);
-    containerExecuted = true;
+      // Seed .env.example inside staging before running devstack-box --pack
+      await writeFile(
+        resolve(stagingDir, ".env.example"),
+        Object.entries(whiteLabelEnv)
+          .map(([k, v]) => `${k}=${v}`)
+          .join("\n") + "\n",
+        "utf8",
+      );
+
+      const devstackArgs = [
+        devstackCli,
+        "--pack",
+        blueprint.devstackPack,
+        "--brand",
+        brandName,
+        "--name",
+        targetName,
+        "--out",
+        stagingParent,
+        "--force",
+      ];
+      await runner("node", devstackArgs, input.orgRoot);
+
+      const targetExists = await access(targetOutDir).then(
+        () => true,
+        () => false,
+      );
+      if (targetExists) {
+        await rename(targetOutDir, backupDir);
+        movedExistingToBackup = true;
+      }
+      await rename(stagingDir, targetOutDir);
+      writtenManifest = resolve(targetOutDir, "repostitch.forge.json");
+      containerExecuted = true;
+    } catch (err) {
+      if (movedExistingToBackup) {
+        await rename(backupDir, targetOutDir).catch(() => {});
+      }
+      throw err;
+    } finally {
+      await rm(stagingParent, { recursive: true, force: true });
+    }
   }
 
   const devstackCommand = targetOutDir
-    ? `node "${devstackCli}" --scan "${targetOutDir}" --write`
+    ? `node "${devstackCli}" --pack ${blueprint.devstackPack} --brand "${brandName}" --name ${basename(targetOutDir)} --out "${dirname(targetOutDir)}" --force`
     : `node "${devstackCli}" --pack ${blueprint.devstackPack} --brand "${brandName}" --name ${slug}`;
 
   return {
