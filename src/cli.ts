@@ -28,6 +28,8 @@ export interface ParsedCliArgs {
   query?: string;
   brand?: string;
   out?: string;
+  allowlist: string[];
+  approvalToken?: string;
 }
 
 export interface CliIo {
@@ -45,6 +47,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     execute: false,
     strict: false,
     probe: false,
+    allowlist: [],
   };
 
   let commandSet = false;
@@ -69,6 +72,23 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       }
       const key = token.slice(2) as "sector" | "query" | "brand" | "out";
       parsed[key] = next;
+      i += 1;
+    } else if (token === "--allowlist") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error(`Flag ${token} requires a comma-separated list of owner/repo targets.`);
+      }
+      for (const entry of next.split(",")) {
+        const trimmed = entry.trim();
+        if (trimmed) parsed.allowlist.push(trimmed);
+      }
+      i += 1;
+    } else if (token === "--approval-token") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error(`Flag ${token} requires an approval token value.`);
+      }
+      parsed.approvalToken = next;
       i += 1;
     } else if (token === "--path" || token === "-p") {
       const next = argv[i + 1];
@@ -99,7 +119,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
 
 export function formatHelpText(): string {
   const commandLines = CORE_TOOLS.map(
-    (t) => `  ${t.cliCommand.padEnd(10)} ${t.description} (MCP: ${t.name})`,
+    (t) => `  ${t.cliCommand.padEnd(20)} ${t.description} (MCP: ${t.name})`,
   ).join("\n");
 
   return [
@@ -110,22 +130,24 @@ export function formatHelpText(): string {
     "",
     "Commands:",
     commandLines,
-    "  mcp        Start the MCP stdio JSON-RPC 2.0 server",
-    "  ui         Launch the Stitch-designed Mission Control & MCP Inspector web UI",
+    "  mcp                  Start the MCP stdio JSON-RPC 2.0 server",
+    "  ui                   Launch the Stitch-designed Mission Control & MCP Inspector web UI",
     "",
     "Options:",
-    "  --path, -p <dir>   Target directory for doctor/scan/ui/mesh/forge",
-    "  --port <port>      Port for `ui` web server (default: 4173)",
-    "  --sector <name>    Sector blueprint for `forge` (retail|healthcare|realestate|coaching|enterprise)",
-    "  --query <text>     GitHub search query override for `forge`",
-    "  --brand <name>     White-label brand name for `forge`",
-    "  --out <dir>        Output directory for `forge`",
-    "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
-    "  --strict           Require multi-node MCP mesh validation in `mesh`",
-    "  --probe            Perform live stdio MCP 2025-03-26 handshakes in `mesh`",
-    "  --json             Emit structured JSON output",
-    "  --version, -v      Print version",
-    "  --help, -h         Show this help message",
+    "  --path, -p <dir>           Target directory for doctor/scan/ui/mesh/forge",
+    "  --port <port>              Port for `ui` web server (default: 4173)",
+    "  --sector <name>            Sector blueprint for `forge` (retail|healthcare|realestate|coaching|enterprise)",
+    "  --query <text>             GitHub search query override for `forge`",
+    "  --brand <name>             White-label brand name for `forge`",
+    "  --out <dir>                Contained output directory for `forge`",
+    "  --allowlist <owner/repo>   Allowlisted repository target(s) for `gh repo fork` (comma-separated or repeatable)",
+    "  --approval-token <token>   Single-use approval token from Phase 1 dry-run (required with --execute)",
+    "  --execute                  Run live mutations in `forge` loops (requires --approval-token)",
+    "  --strict                   Require multi-node MCP mesh validation in `mesh`",
+    "  --probe                    Perform live stdio MCP 2025-03-26 handshakes in `mesh`",
+    "  --json                     Emit structured JSON output",
+    "  --version, -v              Print version",
+    "  --help, -h                 Show this help message",
   ].join("\n");
 }
 
@@ -295,6 +317,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.query) toolArgs.query = args.query;
   if (args.brand) toolArgs.brand = args.brand;
   if (args.out) toolArgs.out = args.out;
+  if (args.allowlist.length > 0) toolArgs.allowlist = args.allowlist;
+  if (args.approvalToken) toolArgs.approvalToken = args.approvalToken;
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;
   if (args.probe) toolArgs.probe = true;

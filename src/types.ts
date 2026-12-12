@@ -157,11 +157,63 @@ export interface MeshOrchestrationResult {
   error?: string;
 }
 
+export type ForgeLoopName = "discover" | "assemble" | "containerize" | "verify";
+
+export interface LoopEvaluationMetric {
+  name: string;
+  value: number;
+  unit: string;
+  passed: boolean;
+  threshold?: number;
+  detail?: string;
+}
+
+export interface ApprovalPlanBinding {
+  action: string;
+  targetRepos: string[];
+  outDir: string | null;
+  orgRoot: string;
+  sector: string;
+  brand: string;
+}
+
+export interface ApprovalTokenIssue {
+  token: string;
+  planHash: string;
+  expiresAt: string;
+  ttlMs: number;
+  binding: ApprovalPlanBinding;
+}
+
+export type ApprovalErrorCode =
+  | "APPROVAL_REQUIRED"
+  | "APPROVAL_INVALID"
+  | "APPROVAL_EXPIRED"
+  | "APPROVAL_ALREADY_USED"
+  | "APPROVAL_MISMATCH";
+
+export interface ApprovalTokenStoreLike {
+  issue(
+    binding: ApprovalPlanBinding,
+    options?: { ttlMs?: number; now?: () => number },
+  ): ApprovalTokenIssue;
+  peek(
+    token: string | undefined,
+    options?: { now?: () => number },
+  ): { ok: true; planHash: string; binding: ApprovalPlanBinding } | { ok: false; code: ApprovalErrorCode; error: string };
+  consume(
+    token: string | undefined,
+    expectedBinding: ApprovalPlanBinding,
+    options?: { now?: () => number },
+  ): { ok: true; planHash: string; binding: ApprovalPlanBinding } | { ok: false; code: ApprovalErrorCode; error: string };
+}
+
 export interface VerifyReport {
   targetDir: string;
   doctor: DoctorReport;
   secretScan: SecretScanReport;
   mesh: MeshReport;
+  metric: LoopEvaluationMetric;
 }
 
 export interface RuntimeBackend {
@@ -197,6 +249,7 @@ export interface ToolContext {
   emitLog?: (entry: McpLogEntry) => void;
   mesh?: MeshEnvelope;
   allowedBaseDir?: string;
+  approvalStore?: ApprovalTokenStoreLike;
   commandRunner?: (
     cmd: string,
     args: string[],
@@ -214,6 +267,7 @@ export interface CoreToolDefinition {
   name: string;
   cliCommand: string;
   description: string;
+  mutating?: boolean;
   inputSchema: ToolJsonSchema;
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolExecutionResult>;
 }
