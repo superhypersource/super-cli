@@ -441,7 +441,8 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
       body: "{not-valid-json",
     });
     assert.equal(badJsonRes.status, 400);
-    const badJsonPayload = (await badJsonRes.json()) as { error: { code: number } };
+    const badJsonPayload = (await badJsonRes.json()) as { id: unknown; error: { code: number } };
+    assert.equal(badJsonPayload.id, null);
     assert.equal(badJsonPayload.error.code, -32700);
 
     // Unknown JSON-RPC method returns -32601 error
@@ -468,6 +469,68 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
     assert.equal(errToolRes.status, 200);
     const errToolJson = (await errToolRes.json()) as { result: { isError: boolean } };
     assert.equal(errToolJson.result.isError, true);
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
+});
+
+test("UI server /api/mcp separates -32700 parse errors (id: null) from -32603 handler errors (matching id)", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const baseBackend = createRuntimeBackend();
+  const server = createUiServer({
+    cwd: repoRoot,
+    backend: {
+      ...baseBackend,
+      getInfo: () => {
+        throw new Error("Simulated HTTP MCP handler crash");
+      },
+    },
+  });
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = extractCsrfToken(html);
+    const authHeaders = {
+      "Content-Type": "application/json",
+      [CSRF_HEADER_NAME]: csrfToken,
+    };
+
+    // Invalid JSON -> 400 with -32700 and id: null
+    const badJsonRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: authHeaders,
+      body: "{not-valid-json",
+    });
+    assert.equal(badJsonRes.status, 400);
+    const badJsonPayload = (await badJsonRes.json()) as { id: unknown; error: { code: number } };
+    assert.equal(badJsonPayload.id, null);
+    assert.equal(badJsonPayload.error.code, -32700);
+
+    // Valid JSON-RPC request that throws inside handler -> -32603 with preserved id
+    const throwRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 777,
+        method: "resources/read",
+        params: { uri: "super://runtime" },
+      }),
+    });
+    const throwPayload = (await throwRes.json()) as {
+      id: number;
+      error: { code: number; message: string };
+    };
+    assert.equal(throwPayload.id, 777);
+    assert.equal(throwPayload.error.code, -32603);
+    assert.match(throwPayload.error.message, /Simulated HTTP MCP handler crash/);
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }
