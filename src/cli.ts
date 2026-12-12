@@ -224,13 +224,13 @@ export function formatCliResult(toolName: string, result: ToolExecutionResult): 
       result.summary,
       "",
       "Doctor:",
-      ...formatDoctorLines(result.data.doctor),
+      ...(result.data.doctor ? formatDoctorLines(result.data.doctor) : ["  [SKIPPED]"]),
       "",
       "Secret Scan:",
-      ...formatSecretScanLines(result.data.secretScan, true),
+      ...(result.data.secretScan ? formatSecretScanLines(result.data.secretScan, true) : ["  [SKIPPED]"]),
       "",
       "Neural Mesh:",
-      ...formatMeshLines(result.data.mesh),
+      ...(result.data.mesh ? formatMeshLines(result.data.mesh) : ["  [SKIPPED]"]),
     ];
     return lines.join("\n");
   }

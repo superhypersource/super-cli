@@ -249,7 +249,7 @@ export class StdioMcpClient {
     });
   }
 
-  async initialize(timeoutMs = 5_000): Promise<McpInitializeResult> {
+  async initialize(timeoutMs = 5_000, signal?: AbortSignal): Promise<McpInitializeResult> {
     const res = await this.sendRequest(
       "initialize",
       {
@@ -257,7 +257,7 @@ export class StdioMcpClient {
         capabilities: {},
         clientInfo: { name: "super-cli-mesh-client", version: "0.1.0" },
       },
-      { timeoutMs },
+      { timeoutMs, signal },
     );
     if (res.error) {
       throw new Error(`initialize failed (${res.error.code}): ${res.error.message}`);
@@ -277,15 +277,15 @@ export class StdioMcpClient {
     };
   }
 
-  async ping(timeoutMs = 5_000): Promise<void> {
-    const res = await this.sendRequest("ping", {}, { timeoutMs });
+  async ping(timeoutMs = 5_000, signal?: AbortSignal): Promise<void> {
+    const res = await this.sendRequest("ping", {}, { timeoutMs, signal });
     if (res.error) {
       throw new Error(`ping failed (${res.error.code}): ${res.error.message}`);
     }
   }
 
-  async listTools(timeoutMs = 5_000): Promise<McpToolSpec[]> {
-    const res = await this.sendRequest("tools/list", {}, { timeoutMs });
+  async listTools(timeoutMs = 5_000, signal?: AbortSignal): Promise<McpToolSpec[]> {
+    const res = await this.sendRequest("tools/list", {}, { timeoutMs, signal });
     if (res.error) {
       throw new Error(`tools/list failed (${res.error.code}): ${res.error.message}`);
     }
