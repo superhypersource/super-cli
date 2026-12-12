@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS } from "../core/tools.ts";
 export type MissionControlMode = "live" | "demo";
@@ -8,8 +9,9 @@ export interface RenderMissionControlOptions {
   csrfToken?: string;
 }
 
+const require = createRequire(import.meta.url);
 const SYNCED_TOKENS_CSS = readFileSync(
-  new URL("../../design/tokens.css", import.meta.url),
+  require.resolve("@superhypersource/tokens/static/super-cli.tokens.css"),
   "utf8"
 );
 
@@ -439,7 +441,7 @@ ${SYNCED_TOKENS_CSS}
       padding: 0 12px;
       border-radius: 6px;
       background: var(--emerald);
-      color: #06080c;
+      color: var(--shs-color-accent-on-primary);
       font-weight: 600;
       font-size: 12px;
       display: inline-flex;
