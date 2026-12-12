@@ -239,26 +239,144 @@ export function renderMissionControlHtml(
   const demoScriptBlock = isDemo ? buildDemoRuntimeScript(CLI_NAME, CLI_VERSION) : "";
 
   return `<!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="super-csrf-token" content="${safeCsrfToken}" />
   <title>${safeTitle} — Mission Control &amp; MCP Inspector</title>
-  <meta name="color-scheme" content="dark" />
-  <meta name="theme-color" content="#10b981" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#08872b" />
   <meta name="description" content="Super CLI Mission Control &amp; MCP JSON-RPC 2.0 Inspector for superhypersource/super-cli." />
   <link rel="canonical" href="https://superhypersource.github.io/super-cli/" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="${safeTitle} — Mission Control &amp; MCP Inspector" />
   <meta property="og:description" content="Inspect runtime status, Manifesto doctor checks, secret scans, and live MCP JSON-RPC 2.0 calls." />
   <meta property="og:url" content="https://superhypersource.github.io/super-cli/" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230c1017'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='700' font-size='14' fill='%2310b981'%3ES%3E_%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23000000'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='700' font-size='14' fill='%235fed83'%3ES%3E_%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Mona+Sans:wght@400;450;500;550;600&display=swap" rel="stylesheet" />
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem('super-cli-theme');
+        var preferred =
+          stored === 'dark' || stored === 'light'
+            ? stored
+            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', preferred);
+      } catch {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
   <style>
 ${SYNCED_TOKENS_CSS}
+
+    /* GitHub Design Language Tokens (https://getdesign.md/github/design-md) */
+    :root,
+    [data-theme="light"] {
+      --gh-canvas: #ffffff;
+      --gh-surface-soft: #f2f5f3;
+      --gh-grid-line: #e7ebe9;
+      --gh-control-fill: #f0f0f0;
+      --gh-control-fill-hover: #e5e9e6;
+      --gh-hairline: #d2d9d4;
+      --gh-hairline-soft: #e4ebe6;
+      --gh-hairline-strong: #b6bfb8;
+      --gh-ink: #000000;
+      --gh-ink-body: #1f2328;
+      --gh-ink-muted: #58635b;
+
+      --gh-green: #08872b;
+      --gh-green-hover: #067324;
+      --gh-on-primary: #ffffff;
+      --gh-green-rule: #0d6731;
+      --gh-green-soft: #e9f6ec;
+      --gh-green-border: #a7dbb5;
+
+      --gh-link: #0055d5;
+
+      --gh-warn-bg: #fff8e6;
+      --gh-warn-border: #d4a72c;
+      --gh-warn-ink: #7a4f01;
+
+      --gh-err-bg: #ffebe9;
+      --gh-err-border: #e5938e;
+      --gh-err-ink: #b91c1c;
+
+      --gh-focus-ring: #08872b;
+
+      --bg-void: var(--gh-canvas);
+      --bg-card: var(--gh-canvas);
+      --bg-elevated: var(--gh-surface-soft);
+      --border: var(--gh-hairline);
+      --emerald: var(--gh-green-rule);
+      --emerald-soft: var(--gh-green-soft);
+      --cyan: var(--gh-ink-muted);
+      --cyan-soft: var(--gh-control-fill);
+      --amber: var(--gh-warn-ink);
+      --amber-soft: var(--gh-warn-bg);
+      --rose: var(--gh-err-ink);
+      --rose-soft: var(--gh-err-bg);
+      --text: var(--gh-ink-body);
+      --text-secondary: var(--gh-ink-muted);
+      --text-muted: var(--gh-ink-muted);
+      --font-sans: 'Mona Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'Mona Sans Mono', 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    [data-theme="dark"] {
+      --gh-canvas: #000000;
+      --gh-surface-soft: #0f1511;
+      --gh-grid-line: #191f1b;
+      --gh-control-fill: #1f1f1f;
+      --gh-control-fill-hover: #2a2f2c;
+      --gh-hairline: #191f1b;
+      --gh-hairline-soft: #191f1b;
+      --gh-hairline-strong: #353d37;
+      --gh-ink: #ffffff;
+      --gh-ink-body: #f0f6fc;
+      --gh-ink-muted: #a4aea6;
+
+      --gh-green: #08872b;
+      --gh-green-hover: #0a9d33;
+      --gh-on-primary: #ffffff;
+      --gh-green-rule: #5fed83;
+      --gh-green-soft: #0d2214;
+      --gh-green-border: #1e4d2b;
+
+      --gh-link: #a2daff;
+
+      --gh-warn-bg: #221a06;
+      --gh-warn-border: #6c510a;
+      --gh-warn-ink: #f5cc62;
+
+      --gh-err-bg: #260d0e;
+      --gh-err-border: #6e2629;
+      --gh-err-ink: #ff8e88;
+
+      --gh-focus-ring: #5fed83;
+
+      --bg-void: var(--gh-canvas);
+      --bg-card: var(--gh-surface-soft);
+      --bg-elevated: var(--gh-control-fill);
+      --border: var(--gh-hairline-strong);
+      --emerald: var(--gh-green-rule);
+      --emerald-soft: var(--gh-green-soft);
+      --cyan: var(--gh-ink-muted);
+      --cyan-soft: var(--gh-control-fill);
+      --amber: var(--gh-warn-ink);
+      --amber-soft: var(--gh-warn-bg);
+      --rose: var(--gh-err-ink);
+      --rose-soft: var(--gh-err-bg);
+      --text: var(--gh-ink-body);
+      --text-secondary: var(--gh-ink-muted);
+      --text-muted: var(--gh-ink-muted);
+      --font-sans: 'Mona Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'Mona Sans Mono', 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
 
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -266,11 +384,12 @@ ${SYNCED_TOKENS_CSS}
       margin: 0;
       padding: 0;
       min-height: 100vh;
-      background: var(--bg-void);
-      color: var(--text);
+      background: var(--gh-canvas);
+      color: var(--gh-ink-body);
       font-family: var(--font-sans);
-      font-size: 13px;
-      line-height: 1.45;
+      font-weight: 400;
+      font-size: 13.5px;
+      line-height: 1.5;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -285,6 +404,11 @@ ${SYNCED_TOKENS_CSS}
       background: none;
     }
 
+    :focus-visible {
+      outline: 2px solid var(--gh-focus-ring);
+      outline-offset: 2px;
+    }
+
     .mono {
       font-family: var(--font-mono);
       font-variant-numeric: tabular-nums;
@@ -294,15 +418,35 @@ ${SYNCED_TOKENS_CSS}
       display: none !important;
     }
 
-    /* Top Navigation Bar */
+    .eyebrow-cursor {
+      color: var(--gh-green-rule);
+      font-family: var(--font-mono);
+      font-weight: 600;
+      margin-right: 4px;
+    }
+
+    .gh-link {
+      color: var(--gh-link);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 500;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .gh-link:hover {
+      text-decoration: underline;
+    }
+
+    /* Top Navigation Bar (flat 0px hairline band with 2px green rule) */
     .topbar {
       position: sticky;
       top: 0;
       z-index: 30;
-      background: rgba(12, 16, 23, 0.9);
-      backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--border);
-      padding: 8px 16px;
+      background: var(--gh-canvas);
+      border-top: 2px solid var(--gh-green-rule);
+      border-bottom: 1px solid var(--gh-hairline);
+      padding: 10px 20px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -318,24 +462,24 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .monogram {
-      width: 28px;
-      height: 28px;
-      border-radius: 6px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
+      width: 34px;
+      height: 34px;
+      border-radius: 12px;
+      background: var(--gh-surface-soft);
+      border: 1px solid var(--gh-hairline);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      color: var(--emerald);
+      color: var(--gh-green-rule);
       font-family: var(--font-mono);
-      font-weight: 700;
+      font-weight: 600;
       font-size: 12px;
-      box-shadow: 0 0 12px rgba(16, 185, 129, 0.18);
     }
 
     .brand-title {
-      font-weight: 600;
-      font-size: 15px;
+      font-weight: 480;
+      font-size: 17px;
+      color: var(--gh-ink);
       letter-spacing: -0.02em;
     }
 
@@ -343,56 +487,53 @@ ${SYNCED_TOKENS_CSS}
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 2px 8px;
-      border-radius: 5px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
+      padding: 2px 10px;
+      border-radius: 9999px;
+      background: var(--gh-surface-soft);
+      border: 1px solid var(--gh-hairline);
       font-family: var(--font-mono);
       font-size: 11px;
-      color: var(--text-secondary);
+      color: var(--gh-ink-muted);
       white-space: nowrap;
     }
 
     .pill-emerald {
-      background: var(--emerald-soft);
-      border-color: rgba(16, 185, 129, 0.35);
-      color: var(--emerald);
+      background: var(--gh-green-soft);
+      border-color: var(--gh-green-border);
+      color: var(--gh-green-rule);
     }
 
     .pill-cyan {
-      background: var(--cyan-soft);
-      border-color: rgba(34, 211, 238, 0.35);
-      color: var(--cyan);
+      background: var(--gh-control-fill);
+      border-color: var(--gh-hairline-strong);
+      color: var(--gh-ink-body);
     }
 
     .pill-amber {
-      background: var(--amber-soft);
-      border-color: rgba(245, 158, 11, 0.45);
-      color: var(--amber);
+      background: var(--gh-warn-bg);
+      border-color: var(--gh-warn-border);
+      color: var(--gh-warn-ink);
     }
 
     .pill-rose {
-      background: var(--rose-soft);
-      border-color: rgba(251, 113, 133, 0.4);
-      color: var(--rose);
+      background: var(--gh-err-bg);
+      border-color: var(--gh-err-border);
+      color: var(--gh-err-ink);
     }
 
     .dot-pulse {
       width: 7px;
       height: 7px;
       border-radius: 9999px;
-      background: var(--emerald);
-      box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
+      background: var(--gh-green-rule);
     }
 
     .dot-amber {
-      background: var(--amber);
-      box-shadow: 0 0 8px rgba(245, 158, 11, 0.8);
+      background: var(--gh-warn-ink);
     }
 
     .dot-rose {
-      background: var(--rose);
-      box-shadow: 0 0 8px rgba(251, 113, 133, 0.8);
+      background: var(--gh-err-ink);
     }
 
     .workspace-wrap {
@@ -406,51 +547,74 @@ ${SYNCED_TOKENS_CSS}
 
     .workspace-input {
       width: 100%;
-      height: 32px;
-      padding: 0 10px 0 30px;
+      height: 34px;
+      padding: 0 10px 0 32px;
       border-radius: 6px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
+      background: var(--gh-canvas);
+      border: 1px solid var(--gh-hairline-strong);
+      color: var(--gh-ink);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
-      transition: border-color 0.15s ease;
+      transition: border-color 0.12s ease;
     }
 
     .workspace-input:focus {
-      border-color: var(--emerald);
+      border-color: var(--gh-green-rule);
     }
 
     .workspace-icon {
       position: absolute;
-      left: 9px;
-      color: var(--text-muted);
+      left: 10px;
+      color: var(--gh-ink-muted);
       pointer-events: none;
     }
 
     .topbar-actions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .theme-toggle {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 9999px;
+      background: var(--gh-control-fill);
+      border: 1px solid var(--gh-hairline-strong);
+      color: var(--gh-ink-body);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+
+    .theme-toggle:hover {
+      background: var(--gh-control-fill-hover);
+      color: var(--gh-ink);
     }
 
     .btn-primary {
-      height: 32px;
-      padding: 0 12px;
+      height: 34px;
+      padding: 0 14px;
       border-radius: 6px;
-      background: var(--emerald);
-      color: #06080c;
-      font-weight: 600;
-      font-size: 12px;
+      background: var(--gh-green);
+      color: var(--gh-on-primary);
+      font-weight: 550;
+      font-size: 12.5px;
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      transition: filter 0.15s ease;
+      transition: background-color 0.12s ease;
       white-space: nowrap;
     }
 
     .btn-primary:hover {
-      filter: brightness(1.08);
+      background: var(--gh-green-hover);
     }
 
     .btn-primary:disabled {
@@ -460,65 +624,80 @@ ${SYNCED_TOKENS_CSS}
 
     .btn-secondary {
       height: 28px;
-      padding: 0 9px;
-      border-radius: 5px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      color: var(--text-secondary);
+      padding: 0 10px;
+      border-radius: 6px;
+      background: var(--gh-control-fill);
+      border: 1px solid var(--gh-hairline-strong);
+      color: var(--gh-ink-body);
       font-size: 11.5px;
+      font-weight: 500;
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      transition: border-color 0.15s ease, color 0.15s ease;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
       white-space: nowrap;
     }
 
-    .btn-secondary:hover, .btn-secondary.active {
-      border-color: var(--cyan);
-      color: var(--text);
+    .btn-secondary:hover {
+      background: var(--gh-control-fill-hover);
+      color: var(--gh-ink);
     }
 
-    /* Main Grid */
+    .btn-secondary.active {
+      background: var(--gh-green-soft);
+      border-color: var(--gh-green-border);
+      color: var(--gh-green-rule);
+    }
+
+    /* Main Hairline Grid Layout */
     .main {
       max-width: 1560px;
       margin: 0 auto;
-      padding: 16px;
+      padding: 0;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      border-left: 1px solid var(--gh-grid-line);
+      border-right: 1px solid var(--gh-grid-line);
+      min-height: calc(100vh - 57px);
     }
 
     .bento-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 12px;
+      border-bottom: 1px solid var(--gh-hairline);
     }
 
     .card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px;
+      background: var(--gh-canvas);
+      border-radius: 0px;
+      padding: 16px 20px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
+      border-right: 1px solid var(--gh-grid-line);
+    }
+
+    .card:last-child {
+      border-right: none;
     }
 
     .card-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--gh-hairline-soft);
       gap: 8px;
     }
 
     .card-title {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 4px;
       font-size: 14px;
-      font-weight: 600;
+      font-weight: 480;
+      color: var(--gh-ink);
+      letter-spacing: -0.01em;
     }
 
     .metric-grid {
@@ -528,43 +707,47 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .metric-tile {
-      background: var(--bg-void);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
+      background: var(--gh-surface-soft);
+      border: 1px solid var(--gh-hairline);
+      border-radius: 8px;
+      padding: 10px 12px;
       min-width: 0;
     }
 
     .metric-label {
-      font-size: 11px;
-      color: var(--text-secondary);
-      margin-bottom: 2px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--gh-ink-muted);
+      margin-bottom: 4px;
     }
 
     .metric-val {
       font-family: var(--font-mono);
-      font-size: 13px;
-      font-weight: 500;
+      font-size: 13.5px;
+      font-weight: 550;
+      color: var(--gh-ink);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
     .check-list {
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg-void);
+      border: 1px solid var(--gh-hairline);
+      border-radius: 8px;
+      background: var(--gh-surface-soft);
       overflow: hidden;
     }
 
     .check-row {
-      min-height: 32px;
-      padding: 4px 10px;
+      min-height: 34px;
+      padding: 5px 12px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid var(--gh-hairline-soft);
     }
 
     .check-row:last-child {
@@ -572,48 +755,52 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .check-row:hover {
-      background: var(--bg-elevated);
+      background: var(--gh-control-fill);
     }
 
     .scan-banner {
-      border-radius: 6px;
-      padding: 10px;
+      border-radius: 8px;
+      padding: 10px 12px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      border: 1px solid rgba(16, 185, 129, 0.35);
-      background: var(--emerald-soft);
+      border: 1px solid var(--gh-green-border);
+      background: var(--gh-green-soft);
     }
 
     .scan-banner.flagged {
-      border-color: rgba(251, 113, 133, 0.45);
-      background: var(--rose-soft);
+      border-color: var(--gh-err-border);
+      background: var(--gh-err-bg);
     }
 
-    /* Split Console */
+    /* Split Console (Hairline Grid Cells) */
     .console-grid {
+      flex: 1;
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-      gap: 12px;
       min-height: 480px;
     }
 
     .console-panel {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 8px;
+      background: var(--gh-canvas);
+      border-radius: 0px;
       display: flex;
       flex-direction: column;
       overflow: hidden;
       min-width: 0;
+      border-right: 1px solid var(--gh-hairline);
+    }
+
+    .console-panel:last-child {
+      border-right: none;
     }
 
     .console-bar {
-      min-height: 40px;
-      padding: 6px 12px;
-      background: var(--bg-elevated);
-      border-bottom: 1px solid var(--border);
+      min-height: 44px;
+      padding: 8px 16px;
+      background: var(--gh-surface-soft);
+      border-bottom: 1px solid var(--gh-hairline);
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -621,10 +808,16 @@ ${SYNCED_TOKENS_CSS}
       gap: 8px;
     }
 
+    .console-heading {
+      font-weight: 480;
+      font-size: 14px;
+      color: var(--gh-ink);
+    }
+
     .inspector-subbar {
-      padding: 8px 12px;
-      background: rgba(19, 26, 36, 0.6);
-      border-bottom: 1px solid var(--border);
+      padding: 8px 16px;
+      background: var(--gh-canvas);
+      border-bottom: 1px solid var(--gh-hairline);
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -635,36 +828,39 @@ ${SYNCED_TOKENS_CSS}
     .seg-group {
       display: inline-flex;
       flex-wrap: wrap;
-      background: var(--bg-void);
-      border: 1px solid var(--border);
+      background: var(--gh-control-fill);
+      border: 1px solid var(--gh-hairline);
       border-radius: 6px;
       padding: 2px;
       gap: 2px;
     }
 
     .seg-btn {
-      padding: 3px 8px;
+      padding: 4px 9px;
       border-radius: 4px;
       font-family: var(--font-mono);
       font-size: 11.5px;
-      color: var(--text-secondary);
+      color: var(--gh-ink-muted);
       white-space: nowrap;
+      transition: background-color 0.12s ease, color 0.12s ease;
     }
 
     .seg-btn:hover {
-      color: var(--text);
+      color: var(--gh-ink);
     }
 
     .seg-btn.active {
-      background: var(--bg-elevated);
-      color: var(--emerald);
+      background: var(--gh-canvas);
+      color: var(--gh-green-rule);
+      font-weight: 550;
+      border: 1px solid var(--gh-hairline-strong);
     }
 
     .terminal-box {
       flex: 1;
       max-height: 580px;
-      background: var(--bg-void);
-      padding: 12px;
+      background: var(--gh-canvas);
+      padding: 16px;
       overflow: auto;
       position: relative;
       display: flex;
@@ -679,7 +875,7 @@ ${SYNCED_TOKENS_CSS}
       line-height: 1.55;
       white-space: pre-wrap;
       word-break: break-word;
-      color: var(--text);
+      color: var(--gh-ink-body);
     }
 
     .inspector-body {
@@ -693,22 +889,22 @@ ${SYNCED_TOKENS_CSS}
       flex: 1;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      background: var(--bg-void);
+      background: var(--gh-canvas);
       min-height: 360px;
     }
 
     .mcp-pane {
-      padding: 12px;
+      padding: 16px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
       min-width: 0;
       max-height: 580px;
       overflow: auto;
     }
 
     .mcp-pane + .mcp-pane {
-      border-left: 1px solid var(--border);
+      border-left: 1px solid var(--gh-hairline);
     }
 
     .pane-label {
@@ -716,16 +912,19 @@ ${SYNCED_TOKENS_CSS}
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      font-family: var(--font-mono);
       font-size: 11px;
-      color: var(--text-secondary);
-      letter-spacing: 0.03em;
+      font-weight: 550;
+      color: var(--gh-ink-muted);
+      letter-spacing: 0.04em;
     }
 
     .tool-meta {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
+      background: var(--gh-surface-soft);
+      border: 1px solid var(--gh-hairline);
+      border-top: 2px solid var(--gh-green-rule);
+      border-radius: 8px;
+      padding: 10px 12px;
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -735,12 +934,12 @@ ${SYNCED_TOKENS_CSS}
       font-family: var(--font-mono);
       font-size: 12.5px;
       font-weight: 600;
-      color: var(--cyan);
+      color: var(--gh-ink);
     }
 
     .tool-meta-desc {
       font-size: 12px;
-      color: var(--text-secondary);
+      color: var(--gh-ink-muted);
     }
 
     /* Schema-driven Form */
@@ -768,11 +967,11 @@ ${SYNCED_TOKENS_CSS}
       font-family: var(--font-mono);
       font-size: 12px;
       font-weight: 500;
-      color: var(--text);
+      color: var(--gh-ink);
     }
 
     .required-mark {
-      color: var(--rose);
+      color: var(--gh-err-ink);
       margin-left: 3px;
       font-weight: 700;
     }
@@ -780,33 +979,33 @@ ${SYNCED_TOKENS_CSS}
     .form-type-tag {
       font-family: var(--font-mono);
       font-size: 10px;
-      color: var(--text-muted);
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      padding: 1px 5px;
+      color: var(--gh-ink-muted);
+      background: var(--gh-surface-soft);
+      border: 1px solid var(--gh-hairline);
+      border-radius: 9999px;
+      padding: 1px 7px;
     }
 
     .form-input {
       width: 100%;
-      height: 32px;
+      height: 34px;
       padding: 0 10px;
       border-radius: 6px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
+      background: var(--gh-canvas);
+      border: 1px solid var(--gh-hairline-strong);
+      color: var(--gh-ink);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
-      transition: border-color 0.15s ease;
+      transition: border-color 0.12s ease;
     }
 
     .form-input:focus {
-      border-color: var(--emerald);
+      border-color: var(--gh-green-rule);
     }
 
     .form-desc {
-      font-size: 11px;
-      color: var(--text-secondary);
+      font-size: 11.5px;
+      color: var(--gh-ink-muted);
       line-height: 1.4;
     }
 
@@ -815,29 +1014,29 @@ ${SYNCED_TOKENS_CSS}
       align-items: flex-start;
       gap: 8px;
       padding: 8px 10px;
-      border-radius: 6px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--gh-surface-soft);
+      border: 1px solid var(--gh-hairline);
       cursor: pointer;
     }
 
     .form-check-row:hover {
-      border-color: var(--cyan);
+      border-color: var(--gh-hairline-strong);
     }
 
     .form-check-row input[type="checkbox"] {
       margin-top: 2px;
-      accent-color: var(--emerald);
+      accent-color: var(--gh-green);
       width: 14px;
       height: 14px;
       cursor: pointer;
     }
 
     .empty-note {
-      padding: 12px;
-      border-radius: 6px;
-      border: 1px dashed var(--border);
-      color: var(--text-secondary);
+      padding: 14px;
+      border-radius: 8px;
+      border: 1px dashed var(--gh-hairline-strong);
+      color: var(--gh-ink-muted);
       font-size: 12px;
       text-align: center;
     }
@@ -855,39 +1054,38 @@ ${SYNCED_TOKENS_CSS}
       min-height: 240px;
       width: 100%;
       resize: none;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 10px;
+      background: var(--gh-surface-soft);
+      border: 1px solid var(--gh-hairline);
+      border-radius: 8px;
+      padding: 12px;
       font-family: var(--font-mono);
       font-size: 12px;
       line-height: 1.5;
-      outline: none;
+      color: var(--gh-ink-body);
     }
 
     .mcp-editor:focus {
-      border-color: var(--emerald);
+      border-color: var(--gh-green-rule);
     }
 
     .mcp-select {
-      height: 28px;
-      padding: 0 8px;
-      border-radius: 5px;
-      background: var(--bg-void);
-      border: 1px solid var(--border);
-      color: var(--cyan);
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 6px;
+      background: var(--gh-canvas);
+      border: 1px solid var(--gh-hairline-strong);
+      color: var(--gh-ink);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       max-width: 220px;
     }
 
     /* ToolCallErrorPanel-inspired explicit error banner */
     .error-panel {
-      border-radius: 6px;
-      border: 1px solid rgba(251, 113, 133, 0.5);
-      background: var(--rose-soft);
-      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--gh-err-border);
+      background: var(--gh-err-bg);
+      padding: 10px 12px;
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -901,15 +1099,15 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .error-panel-title {
-      font-weight: 600;
+      font-weight: 550;
       font-size: 12.5px;
-      color: var(--rose);
+      color: var(--gh-err-ink);
     }
 
     .error-panel-body {
       font-family: var(--font-mono);
       font-size: 11.5px;
-      color: var(--text);
+      color: var(--gh-ink-body);
       white-space: pre-wrap;
       word-break: break-word;
     }
@@ -924,19 +1122,19 @@ ${SYNCED_TOKENS_CSS}
     .resource-item {
       width: 100%;
       text-align: left;
-      padding: 10px;
-      border-radius: 6px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--gh-surface-soft);
+      border: 1px solid var(--gh-hairline);
       display: flex;
       flex-direction: column;
       gap: 4px;
-      transition: border-color 0.15s ease, background 0.15s ease;
+      transition: border-color 0.12s ease, background-color 0.12s ease;
     }
 
     .resource-item:hover, .resource-item.active {
-      border-color: var(--cyan);
-      background: var(--bg-elevated);
+      border-color: var(--gh-green-rule);
+      background: var(--gh-canvas);
     }
 
     .resource-item-head {
@@ -950,16 +1148,30 @@ ${SYNCED_TOKENS_CSS}
       font-family: var(--font-mono);
       font-size: 12px;
       font-weight: 600;
-      color: var(--emerald);
+      color: var(--gh-green-rule);
     }
 
     @media (max-width: 1120px) {
       .bento-grid, .console-grid, .mcp-split {
         grid-template-columns: 1fr;
       }
+      .card {
+        border-right: none;
+        border-bottom: 1px solid var(--gh-hairline);
+      }
+      .card:last-child {
+        border-bottom: none;
+      }
+      .console-panel {
+        border-right: none;
+        border-bottom: 1px solid var(--gh-hairline);
+      }
+      .console-panel:last-child {
+        border-bottom: none;
+      }
       .mcp-pane + .mcp-pane {
         border-left: none;
-        border-top: 1px solid var(--border);
+        border-top: 1px solid var(--gh-hairline);
       }
     }
   </style>
@@ -967,7 +1179,7 @@ ${SYNCED_TOKENS_CSS}
 <body data-mission-control-mode="${mode}">
   <header class="topbar">
     <div class="brand">
-      <span class="monogram">S&gt;_</span>
+      <span class="monogram" aria-hidden="true">S&gt;_</span>
       <span class="brand-title">Super CLI</span>
       <span class="pill">v${CLI_VERSION}</span>
       ${
@@ -985,15 +1197,18 @@ ${SYNCED_TOKENS_CSS}
     </div>
 
     <div class="workspace-wrap">
-      <svg class="workspace-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+      <svg class="workspace-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
       </svg>
       <input id="workspace-path" class="workspace-input" type="text" aria-label="Workspace path" value="${safeWorkspace}" />
     </div>
 
     <div class="topbar-actions">
-      <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill" style="text-decoration:none;">GitHub</a>
+      <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="gh-link">GitHub ↗</a>
       <span id="backend-pill" class="pill pill-cyan">${isDemo ? "pages-demo" : "phase1-ts"}</span>
+      <button id="theme-toggle-btn" type="button" class="theme-toggle" aria-label="Toggle light or dark theme">
+        <span id="theme-toggle-label">Dark mode</span>
+      </button>
       <button id="run-all-btn" type="button" class="btn-primary">
         <span>▶</span>
         <span>Run All Checks</span>
@@ -1005,7 +1220,7 @@ ${SYNCED_TOKENS_CSS}
     <section class="bento-grid">
       <article class="card">
         <div class="card-head">
-          <span class="card-title">Runtime Status</span>
+          <span class="card-title"><span class="eyebrow-cursor" aria-hidden="true">_</span>Runtime Status</span>
           <span class="pill pill-cyan">super_status</span>
         </div>
         <div class="metric-grid">
@@ -1030,7 +1245,7 @@ ${SYNCED_TOKENS_CSS}
 
       <article class="card">
         <div class="card-head">
-          <span class="card-title">Manifesto Doctor</span>
+          <span class="card-title"><span class="eyebrow-cursor" aria-hidden="true">_</span>Manifesto Doctor</span>
           <span id="doctor-badge" class="pill pill-emerald">Checking…</span>
         </div>
         <div id="doctor-list" class="check-list"></div>
@@ -1038,7 +1253,7 @@ ${SYNCED_TOKENS_CSS}
 
       <article class="card">
         <div class="card-head">
-          <span class="card-title">Secret Scanner</span>
+          <span class="card-title"><span class="eyebrow-cursor" aria-hidden="true">_</span>Secret Scanner</span>
           <span class="pill pill-cyan">super_secret_scan</span>
         </div>
         <div class="metric-grid">
@@ -1053,7 +1268,7 @@ ${SYNCED_TOKENS_CSS}
         </div>
         <div id="scan-banner" class="scan-banner">
           <div>
-            <div id="scan-status-title" style="font-weight: 600; font-size: 13px;">Ready</div>
+            <div id="scan-status-title" style="font-weight: 550; font-size: 13px; color: var(--gh-ink);">Ready</div>
             <div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">Run scan to inspect directory</div>
           </div>
           <span id="scan-pill" class="pill pill-emerald">CLEAN</span>
@@ -1064,7 +1279,7 @@ ${SYNCED_TOKENS_CSS}
     <section class="console-grid">
       <div class="console-panel">
         <div class="console-bar">
-          <span style="font-weight: 600;">CLI Command Runner</span>
+          <span class="console-heading"><span class="eyebrow-cursor" aria-hidden="true">_</span>CLI Command Runner</span>
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <div id="cli-cmd-tabs" class="seg-group" role="tablist" aria-label="CLI commands"></div>
             <button id="json-toggle" type="button" class="btn-secondary mono">--json</button>
@@ -1084,7 +1299,7 @@ ${SYNCED_TOKENS_CSS}
 
       <div class="console-panel">
         <div class="console-bar">
-          <span style="font-weight: 600;">MCP JSON-RPC 2.0 Inspector</span>
+          <span class="console-heading"><span class="eyebrow-cursor" aria-hidden="true">_</span>MCP JSON-RPC 2.0 Inspector</span>
           <div class="seg-group" role="tablist" aria-label="Inspector sections">
             <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
             <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
@@ -1100,7 +1315,7 @@ ${SYNCED_TOKENS_CSS}
                 <button id="mode-raw-btn" type="button" class="seg-btn" data-editor-mode="raw">Raw JSON-RPC</button>
               </div>
             </div>
-            <button id="send-mcp-btn" type="button" class="btn-primary" style="height: 28px;">Execute tools/call</button>
+            <button id="send-mcp-btn" type="button" class="btn-primary" style="height: 30px;">Execute tools/call</button>
           </div>
 
           <div class="mcp-split">
@@ -2151,6 +2366,27 @@ ${SYNCED_TOKENS_CSS}
         await readResource(activeResourceUri);
       }
     });
+
+    function syncThemeToggleLabel() {
+      const theme = document.documentElement.getAttribute('data-theme') || 'light';
+      const label = document.getElementById('theme-toggle-label');
+      if (label) {
+        label.textContent = theme === 'dark' ? 'Light mode' : 'Dark mode';
+      }
+    }
+
+    document.getElementById('theme-toggle-btn').addEventListener('click', () => {
+      const current = document.documentElement.getAttribute('data-theme') || 'light';
+      const next = current === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try {
+        localStorage.setItem('super-cli-theme', next);
+      } catch {
+        // ignore storage errors
+      }
+      syncThemeToggleLabel();
+    });
+    syncThemeToggleLabel();
 
     async function bootstrap() {
       const discovered = await discoverCapabilities();
