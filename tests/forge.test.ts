@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { parseCliArgs, runCli } from "../src/cli.ts";
 import { filterPermissiveRepos, findSectorBlueprint, runForgePipeline } from "../src/core/forge.ts";
+import { createRuntimeBackend } from "../src/core/runtime.ts";
+import { executeCoreTool } from "../src/core/tools.ts";
 
 async function seedRepoFixture(repoDir: string, options: { mcpEntry?: string } = {}) {
   await mkdir(repoDir, { recursive: true });
@@ -136,5 +138,157 @@ test("CLI forge and verify commands emit valid JSON reports in standalone and mu
       rm(standaloneParent, { recursive: true, force: true }),
       rm(multiOrgDir, { recursive: true, force: true }),
     ]);
+  }
+});
+
+test("runForgePipeline fails fast on gh repo fork errors, leaves targetOutDir empty, and super_forge returns ok: false", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-fail-"));
+  const targetOutDir = join(orgRoot, "forged-clinic");
+  try {
+    await seedRepoFixture(join(orgRoot, "super-cli"), { mcpEntry: "src/mcp/server.ts" });
+
+    const failingRunner = async (cmd: string, args: string[]) => {
+      if (cmd === "gh" && args[0] === "search") {
+        return {
+          stdout: JSON.stringify([{ fullName: "open/clinic-mit", license: { spdx_id: "MIT" } }]),
+          stderr: "",
+        };
+      }
+      if (cmd === "gh" && args[0] === "repo" && args[1] === "fork") {
+        throw new Error("gh repo fork failed: HTTP 403");
+      }
+      return { stdout: "", stderr: "" };
+    };
+
+    await assert.rejects(
+      runForgePipeline(
+        {
+          sector: "healthcare",
+          brand: "CarePlus",
+          outDir: targetOutDir,
+          orgRoot,
+          execute: true,
+        },
+        failingRunner,
+      ),
+      /gh repo fork failed/,
+    );
+
+    // targetOutDir must not exist and no staging directories should be left behind
+    await assert.rejects(access(targetOutDir));
+    const entries = await readdir(orgRoot);
+    assert.equal(
+      entries.some((e) => e.startsWith(".super-forge-stage-")),
+      false,
+    );
+
+    // super_forge must return ok: false when Stage 1 fails
+    const toolResult = await executeCoreTool(
+      "super_forge",
+      {
+        sector: "healthcare",
+        brand: "CarePlus",
+        out: targetOutDir,
+        execute: true,
+      },
+      {
+        cwd: join(orgRoot, "super-cli"),
+        backend: createRuntimeBackend(),
+        commandRunner: failingRunner,
+      },
+    );
+    assert.equal(toolResult.ok, false);
+    assert.match(toolResult.summary, /failed/i);
+    await assert.rejects(access(targetOutDir));
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
+});
+
+test("runForgePipeline stages atomically, rolls back on Stage 3 failure, and reports exact --pack devstackCommand", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-stage-"));
+  const targetOutDir = join(orgRoot, "forged-retail");
+  try {
+    // 1. Simulated Stage 3 failure leaves targetOutDir untouched and cleans up staging dir
+    await assert.rejects(
+      runForgePipeline(
+        {
+          sector: "retail",
+          brand: "Gupta Kirana",
+          outDir: targetOutDir,
+          orgRoot,
+          execute: true,
+        },
+        async (cmd, args) => {
+          if (cmd === "gh" && args[0] === "search") {
+            return { stdout: "[]", stderr: "" };
+          }
+          if (cmd === "node") {
+            throw new Error("devstack-box exited with code 1");
+          }
+          return { stdout: "", stderr: "" };
+        },
+      ),
+      /devstack-box exited with code 1/,
+    );
+
+    await assert.rejects(access(targetOutDir));
+    const entriesAfterFail = await readdir(orgRoot);
+    assert.equal(
+      entriesAfterFail.some((e) => e.startsWith(".super-forge-stage-")),
+      false,
+    );
+
+    // 2. Successful Stage 3 atomically swaps staged output into targetOutDir and reports exact --pack command
+    const capturedCalls: Array<{ cmd: string; args: string[] }> = [];
+    const report = await runForgePipeline(
+      {
+        sector: "retail",
+        brand: "Gupta Kirana",
+        outDir: targetOutDir,
+        orgRoot,
+        execute: true,
+      },
+      async (cmd, args) => {
+        capturedCalls.push({ cmd, args });
+        if (cmd === "gh" && args[0] === "search") {
+          return { stdout: "[]", stderr: "" };
+        }
+        if (cmd === "node") {
+          // Simulate devstack-box writing docker-compose.yml into the staged output dir
+          const outIdx = args.indexOf("--out");
+          const nameIdx = args.indexOf("--name");
+          assert.notEqual(outIdx, -1);
+          assert.notEqual(nameIdx, -1);
+          const stagedProjectDir = join(args[outIdx + 1], args[nameIdx + 1]);
+          await writeFile(join(stagedProjectDir, "docker-compose.yml"), "services: {}\n", "utf8");
+        }
+        return { stdout: "", stderr: "" };
+      },
+    );
+
+    const manifest = JSON.parse(
+      await readFile(join(targetOutDir, "repostitch.forge.json"), "utf8"),
+    );
+    assert.equal(manifest.productName, "Gupta Kirana");
+    const compose = await readFile(join(targetOutDir, "docker-compose.yml"), "utf8");
+    assert.equal(compose, "services: {}\n");
+    const entriesAfterSuccess = await readdir(orgRoot);
+    assert.equal(
+      entriesAfterSuccess.some((e) => e.startsWith(".super-forge-stage-")),
+      false,
+    );
+
+    const devstackCli = join(orgRoot, "devstack-box", "bin", "devstack.js");
+    assert.equal(
+      report.stages.containerize.devstackCommand,
+      `node "${devstackCli}" --pack dukaan-box --brand "Gupta Kirana" --name ${basename(targetOutDir)} --out "${dirname(targetOutDir)}" --force`,
+    );
+    const nodeCall = capturedCalls.find((c) => c.cmd === "node");
+    assert.ok(nodeCall);
+    assert.equal(nodeCall.args[1], "--pack");
+    assert.equal(nodeCall.args[2], "dukaan-box");
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
   }
 });
