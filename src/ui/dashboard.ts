@@ -172,7 +172,7 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
           jsonrpc: '2.0',
           id,
           result: {
-            protocolVersion: '2024-11-05',
+            protocolVersion: '2025-03-26',
             capabilities: { tools: {}, resources: {} },
             serverInfo: { name: '${cliName}', version: '${cliVersion}' }
           }
@@ -260,6 +260,11 @@ export function renderMissionControlHtml(
   <style>
 ${SYNCED_TOKENS_CSS}
 
+    /* WCAG 2.2 AA contrast override (SC 1.4.3): >= 4.5:1 across void/card/elevated surfaces */
+    :root {
+      --text-muted: #7a8ca4;
+    }
+
     *, *::before, *::after { box-sizing: border-box; }
 
     html, body {
@@ -283,6 +288,49 @@ ${SYNCED_TOKENS_CSS}
       cursor: pointer;
       border: none;
       background: none;
+    }
+
+    .skip-link {
+      position: fixed;
+      top: 8px;
+      left: 16px;
+      z-index: 100;
+      padding: 8px 14px;
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      color: var(--text);
+      border: 1px solid var(--cyan);
+      font-weight: 600;
+      font-size: 12px;
+      text-decoration: none;
+      transform: translateY(-200%);
+    }
+
+    .skip-link:focus,
+    .skip-link:focus-visible {
+      transform: translateY(0);
+    }
+
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 5px var(--bg-void);
+    }
+
+    @supports not selector(:focus-visible) {
+      a:focus,
+      button:focus,
+      input:focus,
+      select:focus,
+      textarea:focus {
+        outline: 2px solid var(--cyan);
+        outline-offset: 2px;
+        box-shadow: 0 0 0 5px var(--bg-void);
+      }
     }
 
     .mono {
@@ -334,6 +382,7 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .brand-title {
+      margin: 0;
       font-weight: 600;
       font-size: 15px;
       letter-spacing: -0.02em;
@@ -413,7 +462,6 @@ ${SYNCED_TOKENS_CSS}
       border: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       transition: border-color 0.15s ease;
     }
 
@@ -514,10 +562,17 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .card-title {
+      margin: 0;
       display: flex;
       align-items: center;
       gap: 7px;
       font-size: 14px;
+      font-weight: 600;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 13px;
       font-weight: 600;
     }
 
@@ -796,7 +851,6 @@ ${SYNCED_TOKENS_CSS}
       border: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       transition: border-color 0.15s ease;
     }
 
@@ -862,7 +916,6 @@ ${SYNCED_TOKENS_CSS}
       font-family: var(--font-mono);
       font-size: 12px;
       line-height: 1.5;
-      outline: none;
     }
 
     .mcp-editor:focus {
@@ -878,7 +931,6 @@ ${SYNCED_TOKENS_CSS}
       color: var(--cyan);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       max-width: 220px;
     }
 
@@ -965,47 +1017,48 @@ ${SYNCED_TOKENS_CSS}
   </style>
 </head>
 <body data-mission-control-mode="${mode}">
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="topbar">
     <div class="brand">
-      <span class="monogram">S&gt;_</span>
-      <span class="brand-title">Super CLI</span>
+      <span class="monogram" aria-hidden="true">S&gt;_</span>
+      <h1 class="brand-title">Super CLI</h1>
       <span class="pill">v${CLI_VERSION}</span>
       ${
         isDemo
           ? `<span id="demo-mode-badge" class="pill pill-amber">DEMO MODE</span>
       <span id="mcp-status-pill" class="pill pill-amber">
-        <span class="dot-pulse dot-amber"></span>
+        <span class="dot-pulse dot-amber" aria-hidden="true"></span>
         MCP: simulated demo
       </span>`
           : `<span id="mcp-status-pill" class="pill pill-emerald">
-        <span class="dot-pulse"></span>
+        <span class="dot-pulse" aria-hidden="true"></span>
         MCP: connecting…
       </span>`
       }
     </div>
 
     <div class="workspace-wrap">
-      <svg class="workspace-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+      <svg class="workspace-icon" aria-hidden="true" focusable="false" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
         <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
       </svg>
       <input id="workspace-path" class="workspace-input" type="text" aria-label="Workspace path" value="${safeWorkspace}" />
     </div>
 
-    <div class="topbar-actions">
+    <nav class="topbar-actions" aria-label="Dashboard actions">
       <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill" style="text-decoration:none;">GitHub</a>
       <span id="backend-pill" class="pill pill-cyan">${isDemo ? "pages-demo" : "phase1-ts"}</span>
       <button id="run-all-btn" type="button" class="btn-primary">
-        <span>▶</span>
+        <span aria-hidden="true">▶</span>
         <span>Run All Checks</span>
       </button>
-    </div>
+    </nav>
   </header>
 
-  <main class="main">
+  <main id="main-content" class="main" tabindex="-1">
     <section class="bento-grid">
       <article class="card">
         <div class="card-head">
-          <span class="card-title">Runtime Status</span>
+          <h2 class="card-title">Runtime Status</h2>
           <span class="pill pill-cyan">super_status</span>
         </div>
         <div class="metric-grid">
@@ -1030,15 +1083,15 @@ ${SYNCED_TOKENS_CSS}
 
       <article class="card">
         <div class="card-head">
-          <span class="card-title">Manifesto Doctor</span>
-          <span id="doctor-badge" class="pill pill-emerald">Checking…</span>
+          <h2 class="card-title">Manifesto Doctor</h2>
+          <span id="doctor-badge" class="pill pill-emerald" role="status" aria-live="polite" aria-atomic="true">Checking…</span>
         </div>
         <div id="doctor-list" class="check-list"></div>
       </article>
 
       <article class="card">
         <div class="card-head">
-          <span class="card-title">Secret Scanner</span>
+          <h2 class="card-title">Secret Scanner</h2>
           <span class="pill pill-cyan">super_secret_scan</span>
         </div>
         <div class="metric-grid">
@@ -1051,7 +1104,7 @@ ${SYNCED_TOKENS_CSS}
             <div id="scan-findings-count" class="metric-val">—</div>
           </div>
         </div>
-        <div id="scan-banner" class="scan-banner">
+        <div id="scan-banner" class="scan-banner" role="status" aria-live="polite" aria-atomic="true">
           <div>
             <div id="scan-status-title" style="font-weight: 600; font-size: 13px;">Ready</div>
             <div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">Run scan to inspect directory</div>
@@ -1064,10 +1117,10 @@ ${SYNCED_TOKENS_CSS}
     <section class="console-grid">
       <div class="console-panel">
         <div class="console-bar">
-          <span style="font-weight: 600;">CLI Command Runner</span>
+          <h2 class="panel-title">CLI Command Runner</h2>
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <div id="cli-cmd-tabs" class="seg-group" role="tablist" aria-label="CLI commands"></div>
-            <button id="json-toggle" type="button" class="btn-secondary mono">--json</button>
+            <button id="json-toggle" type="button" class="btn-secondary mono" aria-pressed="false">--json</button>
           </div>
         </div>
         <div class="terminal-box">
@@ -1078,16 +1131,16 @@ ${SYNCED_TOKENS_CSS}
             </div>
             <div id="cli-error-message" class="error-panel-body"></div>
           </div>
-          <pre id="cli-output" class="pre-out">Discovering tools via MCP…</pre>
+          <pre id="cli-output" class="pre-out" role="status" aria-live="polite">Discovering tools via MCP…</pre>
         </div>
       </div>
 
       <div class="console-panel">
         <div class="console-bar">
-          <span style="font-weight: 600;">MCP JSON-RPC 2.0 Inspector</span>
+          <h2 class="panel-title">MCP JSON-RPC 2.0 Inspector</h2>
           <div class="seg-group" role="tablist" aria-label="Inspector sections">
-            <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
-            <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
+            <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="inspector-tools-view" tabindex="0" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
+            <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="inspector-resources-view" tabindex="-1" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
           </div>
         </div>
 
@@ -1096,8 +1149,8 @@ ${SYNCED_TOKENS_CSS}
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <select id="mcp-tool-select" class="mcp-select" aria-label="Select MCP tool"></select>
               <div class="seg-group" role="tablist" aria-label="Request editor mode">
-                <button id="mode-form-btn" type="button" class="seg-btn active" data-editor-mode="form">Form</button>
-                <button id="mode-raw-btn" type="button" class="seg-btn" data-editor-mode="raw">Raw JSON-RPC</button>
+                <button id="mode-form-btn" type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="mcp-tool-form" tabindex="0" data-editor-mode="form">Form</button>
+                <button id="mode-raw-btn" type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="mcp-raw-wrap" tabindex="-1" data-editor-mode="raw">Raw JSON-RPC</button>
               </div>
             </div>
             <button id="send-mcp-btn" type="button" class="btn-primary" style="height: 28px;">Execute tools/call</button>
@@ -1114,10 +1167,10 @@ ${SYNCED_TOKENS_CSS}
 
               <div id="mcp-raw-wrap" class="raw-wrap hidden">
                 <div class="pane-label">
-                  <span>REQUEST PAYLOAD</span>
+                  <label for="mcp-req">REQUEST PAYLOAD</label>
                   <span class="mono" style="color: var(--cyan);">jsonrpc: "2.0"</span>
                 </div>
-                <textarea id="mcp-req" class="mcp-editor" spellcheck="false" aria-label="Raw JSON-RPC request payload"></textarea>
+                <textarea id="mcp-req" class="mcp-editor" spellcheck="false"></textarea>
               </div>
             </div>
 
@@ -1136,7 +1189,7 @@ ${SYNCED_TOKENS_CSS}
                 </div>
                 <div id="mcp-error-message" class="error-panel-body"></div>
               </div>
-              <pre id="mcp-res" class="pre-out mcp-editor" style="overflow: auto;"></pre>
+              <pre id="mcp-res" class="pre-out mcp-editor" role="status" aria-live="polite" style="overflow: auto;"></pre>
             </div>
           </div>
         </div>
@@ -1171,7 +1224,7 @@ ${SYNCED_TOKENS_CSS}
                 </div>
                 <div id="mcp-resource-error-message" class="error-panel-body"></div>
               </div>
-              <pre id="mcp-resource-content" class="pre-out mcp-editor" style="overflow: auto;">Select a resource to inspect via resources/read.</pre>
+              <pre id="mcp-resource-content" class="pre-out mcp-editor" role="status" aria-live="polite" style="overflow: auto;">Select a resource to inspect via resources/read.</pre>
             </div>
           </div>
         </div>
@@ -1269,13 +1322,13 @@ ${SYNCED_TOKENS_CSS}
       if (!pill) return;
       if (kind === 'ok') {
         pill.className = 'pill pill-emerald';
-        pill.innerHTML = '<span class="dot-pulse"></span>' + escapeHtmlClient(label);
+        pill.innerHTML = '<span class="dot-pulse" aria-hidden="true"></span>' + escapeHtmlClient(label);
       } else if (kind === 'demo') {
         pill.className = 'pill pill-amber';
-        pill.innerHTML = '<span class="dot-pulse dot-amber"></span>' + escapeHtmlClient(label);
+        pill.innerHTML = '<span class="dot-pulse dot-amber" aria-hidden="true"></span>' + escapeHtmlClient(label);
       } else {
         pill.className = 'pill pill-rose';
-        pill.innerHTML = '<span class="dot-pulse dot-rose"></span>' + escapeHtmlClient(label);
+        pill.innerHTML = '<span class="dot-pulse dot-rose" aria-hidden="true"></span>' + escapeHtmlClient(label);
       }
     }
 
@@ -1612,8 +1665,14 @@ ${SYNCED_TOKENS_CSS}
 
     function setEditorMode(nextMode) {
       editorMode = nextMode;
-      document.getElementById('mode-form-btn').classList.toggle('active', nextMode === 'form');
-      document.getElementById('mode-raw-btn').classList.toggle('active', nextMode === 'raw');
+      const formBtn = document.getElementById('mode-form-btn');
+      const rawBtn = document.getElementById('mode-raw-btn');
+      formBtn.classList.toggle('active', nextMode === 'form');
+      formBtn.setAttribute('aria-selected', String(nextMode === 'form'));
+      formBtn.setAttribute('tabindex', nextMode === 'form' ? '0' : '-1');
+      rawBtn.classList.toggle('active', nextMode === 'raw');
+      rawBtn.setAttribute('aria-selected', String(nextMode === 'raw'));
+      rawBtn.setAttribute('tabindex', nextMode === 'raw' ? '0' : '-1');
       mcpFormEl.classList.toggle('hidden', nextMode !== 'form');
       mcpRawWrapEl.classList.toggle('hidden', nextMode !== 'raw');
       if (nextMode === 'form' && rawModified) {
@@ -1632,8 +1691,10 @@ ${SYNCED_TOKENS_CSS}
 
       toolsBtn.classList.toggle('active', tab === 'tools');
       toolsBtn.setAttribute('aria-selected', String(tab === 'tools'));
+      toolsBtn.setAttribute('tabindex', tab === 'tools' ? '0' : '-1');
       resBtn.classList.toggle('active', tab === 'resources');
       resBtn.setAttribute('aria-selected', String(tab === 'resources'));
+      resBtn.setAttribute('tabindex', tab === 'resources' ? '0' : '-1');
 
       toolsView.classList.toggle('hidden', tab !== 'tools');
       resView.classList.toggle('hidden', tab !== 'resources');
@@ -1652,12 +1713,13 @@ ${SYNCED_TOKENS_CSS}
 
       // Populate CLI Command Runner tabs dynamically
       cliTabsEl.innerHTML = '';
-      for (const tool of discoveredTools) {
+      discoveredTools.forEach((tool, idx) => {
         const cmdLabel = deriveCliCommandLabel(tool.name);
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'seg-btn';
         btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-controls', 'cli-output');
         btn.setAttribute('data-tool', tool.name);
         btn.setAttribute('data-cmd', cmdLabel);
         btn.textContent = cmdLabel;
@@ -1666,8 +1728,25 @@ ${SYNCED_TOKENS_CSS}
           updateActiveCliTabStyle();
           void runCliTab();
         });
+        btn.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+            e.preventDefault();
+            const tabs = Array.from(cliTabsEl.querySelectorAll('[data-tool]'));
+            if (tabs.length === 0) return;
+            let nextIdx = idx;
+            if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+            else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+            else if (e.key === 'Home') nextIdx = 0;
+            else if (e.key === 'End') nextIdx = tabs.length - 1;
+            const target = tabs[nextIdx];
+            activeCliToolName = target.getAttribute('data-tool') || '';
+            updateActiveCliTabStyle();
+            target.focus();
+            void runCliTab();
+          }
+        });
         cliTabsEl.appendChild(btn);
-      }
+      });
 
       if (!activeCliToolName || !getToolByName(activeCliToolName)) {
         activeCliToolName = discoveredTools[0] ? discoveredTools[0].name : '';
@@ -1695,6 +1774,7 @@ ${SYNCED_TOKENS_CSS}
         const isActive = btn.getAttribute('data-tool') === activeCliToolName;
         btn.classList.toggle('active', isActive);
         btn.setAttribute('aria-selected', String(isActive));
+        btn.setAttribute('tabindex', isActive ? '0' : '-1');
       });
     }
 
@@ -1940,7 +2020,7 @@ ${SYNCED_TOKENS_CSS}
         id: nextRpcId(),
         method: 'initialize',
         params: {
-          protocolVersion: '2024-11-05',
+          protocolVersion: '2025-03-26',
           capabilities: {},
           clientInfo: { name: 'super-cli-mission-control', version: '${CLI_VERSION}' }
         }
@@ -2048,12 +2128,16 @@ ${SYNCED_TOKENS_CSS}
         document.getElementById('scan-findings-count').textContent = String(findings.length);
         if (scanOut.payload.ok) {
           scanBanner.className = 'scan-banner';
+          scanBanner.setAttribute('role', 'status');
+          scanBanner.setAttribute('aria-live', 'polite');
           document.getElementById('scan-status-title').textContent = '0 findings';
           document.getElementById('scan-status-sub').textContent = 'No leaked tokens or .env secrets detected';
           scanPill.className = 'pill pill-emerald';
           scanPill.textContent = 'CLEAN';
         } else {
           scanBanner.className = 'scan-banner flagged';
+          scanBanner.setAttribute('role', 'alert');
+          scanBanner.setAttribute('aria-live', 'assertive');
           document.getElementById('scan-status-title').textContent = findings.length + ' finding(s) flagged';
           document.getElementById('scan-status-sub').textContent = findings[0]
             ? (findings[0].file + ':' + findings[0].line + ' (' + findings[0].rule + ')')
@@ -2063,6 +2147,8 @@ ${SYNCED_TOKENS_CSS}
         }
       } else if (!scanOut.ok) {
         scanBanner.className = 'scan-banner flagged';
+        scanBanner.setAttribute('role', 'alert');
+        scanBanner.setAttribute('aria-live', 'assertive');
         document.getElementById('scan-status-title').textContent = scanOut.errorTitle || 'Scan error';
         document.getElementById('scan-status-sub').textContent = scanOut.errorMessage || 'Unable to run secret scan';
         scanPill.className = 'pill pill-rose';
@@ -2101,23 +2187,54 @@ ${SYNCED_TOKENS_CSS}
     document.getElementById('json-toggle').addEventListener('click', (e) => {
       jsonMode = !jsonMode;
       e.currentTarget.classList.toggle('active', jsonMode);
+      e.currentTarget.setAttribute('aria-pressed', String(jsonMode));
       void runCliTab();
     });
 
-    document.getElementById('inspector-tab-tools').addEventListener('click', () => {
-      setInspectorTab('tools');
+    const inspectorTabs = [
+      document.getElementById('inspector-tab-tools'),
+      document.getElementById('inspector-tab-resources')
+    ];
+    inspectorTabs.forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        setInspectorTab(btn.getAttribute('data-inspector-tab'));
+      });
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+          e.preventDefault();
+          let nextIdx = idx;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % inspectorTabs.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + inspectorTabs.length) % inspectorTabs.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = inspectorTabs.length - 1;
+          const target = inspectorTabs[nextIdx];
+          setInspectorTab(target.getAttribute('data-inspector-tab'));
+          target.focus();
+        }
+      });
     });
 
-    document.getElementById('inspector-tab-resources').addEventListener('click', () => {
-      setInspectorTab('resources');
-    });
-
-    document.getElementById('mode-form-btn').addEventListener('click', () => {
-      setEditorMode('form');
-    });
-
-    document.getElementById('mode-raw-btn').addEventListener('click', () => {
-      setEditorMode('raw');
+    const editorModeTabs = [
+      document.getElementById('mode-form-btn'),
+      document.getElementById('mode-raw-btn')
+    ];
+    editorModeTabs.forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        setEditorMode(btn.getAttribute('data-editor-mode'));
+      });
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+          e.preventDefault();
+          let nextIdx = idx;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % editorModeTabs.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + editorModeTabs.length) % editorModeTabs.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = editorModeTabs.length - 1;
+          const target = editorModeTabs[nextIdx];
+          setEditorMode(target.getAttribute('data-editor-mode'));
+          target.focus();
+        }
+      });
     });
 
     mcpReqEl.addEventListener('input', () => {
