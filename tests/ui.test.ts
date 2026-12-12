@@ -68,6 +68,8 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
     const html = await htmlRes.text();
     assert.ok(html.includes("Super CLI"));
     assert.ok(html.includes("MCP JSON-RPC 2.0 Inspector"));
+    assert.ok(html.includes("--shs-color-surface-void"));
+    assert.ok(html.includes("--bg-void: var(--shs-color-surface-void)"));
 
     const csrfToken = extractCsrfToken(html);
     assert.match(csrfToken, /^[a-f0-9]{64}$/);

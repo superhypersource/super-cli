@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS } from "../core/tools.ts";
 export type MissionControlMode = "live" | "demo";
@@ -6,6 +7,11 @@ export interface RenderMissionControlOptions {
   mode?: MissionControlMode;
   csrfToken?: string;
 }
+
+const SYNCED_TOKENS_CSS = readFileSync(
+  new URL("../../design/tokens.css", import.meta.url),
+  "utf8"
+);
 
 function escapeHtml(input: string): string {
   return input
@@ -252,25 +258,7 @@ export function renderMissionControlHtml(
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
-    :root {
-      --bg-void: #06080c;
-      --bg-card: #0c1017;
-      --bg-elevated: #131a24;
-      --border: #1e293b;
-      --emerald: #10b981;
-      --emerald-soft: rgba(16, 185, 129, 0.12);
-      --cyan: #22d3ee;
-      --cyan-soft: rgba(34, 211, 238, 0.12);
-      --amber: #f59e0b;
-      --amber-soft: rgba(245, 158, 11, 0.14);
-      --rose: #fb7185;
-      --rose-soft: rgba(251, 113, 133, 0.12);
-      --text: #f8fafc;
-      --text-secondary: #94a3b8;
-      --text-muted: #64748b;
-      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    }
+${SYNCED_TOKENS_CSS}
 
     *, *::before, *::after { box-sizing: border-box; }
 
