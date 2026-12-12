@@ -1290,7 +1290,8 @@ ${SYNCED_TOKENS_CSS}
         res = await fetch('/api/mcp', {
           method: 'POST',
           headers: buildApiHeaders(),
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15000)
         });
       } catch (err) {
         return {
@@ -1351,7 +1352,8 @@ ${SYNCED_TOKENS_CSS}
         const res = await fetch('/api/run', {
           method: 'POST',
           headers: buildApiHeaders(),
-          body: JSON.stringify({ tool, arguments: args })
+          body: JSON.stringify({ tool, arguments: args }),
+          signal: AbortSignal.timeout(15000)
         });
         const text = await res.text();
         let data = null;

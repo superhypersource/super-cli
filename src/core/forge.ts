@@ -1,14 +1,15 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { promisify } from "node:util";
 import { isPathWithinBase, resolveRealPath } from "./paths.ts";
 
 function sanitizeEnvValue(value: string): string {
   return value.replace(/[\r\n]+/g, "");
 }
 
-const execFileAsync = promisify(execFile);
+const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+const DEFAULT_KILL_GRACE_MS = 2_000;
+const DEFAULT_MAX_BUFFER = 10 * 1024 * 1024;
 
 export const ALLOWED_LICENSES = new Set(["mit", "apache-2.0", "bsd-3-clause"]);
 
@@ -96,13 +97,201 @@ export interface CommandRunner {
   (cmd: string, args: string[], cwd?: string): Promise<{ stdout: string; stderr: string }>;
 }
 
-async function defaultCommandRunner(
+export interface BoundedCommandOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  killGraceMs?: number;
+  maxBuffer?: number;
+}
+
+function resolveCommandTimeoutMs(explicitMs?: number): number {
+  if (typeof explicitMs === "number" && Number.isFinite(explicitMs) && explicitMs > 0) {
+    return Math.floor(explicitMs);
+  }
+  const envVal = process.env.SUPER_CLI_COMMAND_TIMEOUT_MS;
+  if (envVal) {
+    const parsed = Number(envVal);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed);
+    }
+  }
+  return DEFAULT_COMMAND_TIMEOUT_MS;
+}
+
+export function runBoundedCommand(
+  cmd: string,
+  args: string[],
+  options: BoundedCommandOptions = {},
+): Promise<{ stdout: string; stderr: string }> {
+  const timeoutMs = resolveCommandTimeoutMs(options.timeoutMs);
+  const killGraceMs =
+    typeof options.killGraceMs === "number" && Number.isFinite(options.killGraceMs) && options.killGraceMs > 0
+      ? Math.floor(options.killGraceMs)
+      : DEFAULT_KILL_GRACE_MS;
+  const maxBuffer =
+    typeof options.maxBuffer === "number" && Number.isFinite(options.maxBuffer) && options.maxBuffer > 0
+      ? Math.floor(options.maxBuffer)
+      : DEFAULT_MAX_BUFFER;
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GH_PROMPT_DISABLED: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    ...(options.env ?? {}),
+  };
+
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(cmd, args, {
+      cwd: options.cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let bufferExceeded = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearTimers = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+    };
+
+    const escalateKill = () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore if already exited
+      }
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore if already exited
+          }
+        }, killGraceMs);
+        killTimer.unref?.();
+      }
+    };
+
+    const getOutput = () => ({
+      stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+      stderr: Buffer.concat(stderrChunks).toString("utf8"),
+    });
+
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      rejectPromise(err);
+    };
+
+    const finishResolve = (val: { stdout: string; stderr: string }) => {
+      if (settled) return;
+      settled = true;
+      resolvePromise(val);
+    };
+
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      timedOut = true;
+      escalateKill();
+    }, timeoutMs);
+    timeoutTimer.unref?.();
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBuffer) {
+        bufferExceeded = true;
+        escalateKill();
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes > maxBuffer) {
+        bufferExceeded = true;
+        escalateKill();
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+
+    child.on("error", (err: NodeJS.ErrnoException & { stdout?: string; stderr?: string }) => {
+      clearTimers();
+      const { stdout, stderr } = getOutput();
+      err.stdout = stdout;
+      err.stderr = stderr;
+      finishReject(err);
+    });
+
+    child.on("close", (code, signal) => {
+      clearTimers();
+      const { stdout, stderr } = getOutput();
+
+      if (timedOut) {
+        const err = new Error(
+          `Command timed out after ${timeoutMs}ms: ${cmd} ${args.join(" ")}`,
+        ) as NodeJS.ErrnoException & { killed?: boolean; signal?: string; stdout?: string; stderr?: string };
+        err.code = "ETIMEDOUT";
+        err.killed = true;
+        err.signal = signal ?? "SIGTERM";
+        err.stdout = stdout;
+        err.stderr = stderr;
+        finishReject(err);
+        return;
+      }
+
+      if (bufferExceeded) {
+        const err = new Error(
+          `Command output exceeded ${maxBuffer} bytes: ${cmd} ${args.join(" ")}`,
+        ) as NodeJS.ErrnoException & { killed?: boolean; signal?: string; stdout?: string; stderr?: string };
+        err.code = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        err.killed = true;
+        err.signal = signal ?? "SIGTERM";
+        err.stdout = stdout;
+        err.stderr = stderr;
+        finishReject(err);
+        return;
+      }
+
+      if (code !== 0) {
+        const detail = stderr.trim() || stdout.trim();
+        const err = new Error(
+          `Command failed (${signal ? `signal ${signal}` : `exit code ${code}`}): ${cmd} ${args.join(" ")}${detail ? `: ${detail}` : ""}`,
+        ) as NodeJS.ErrnoException & { signal?: string | null; stdout?: string; stderr?: string };
+        err.code = code !== null ? String(code) : (signal ?? "ERR_COMMAND_FAILED");
+        err.signal = signal;
+        err.stdout = stdout;
+        err.stderr = stderr;
+        finishReject(err);
+        return;
+      }
+
+      finishResolve({ stdout, stderr });
+    });
+  });
+}
+
+export async function defaultCommandRunner(
   cmd: string,
   args: string[],
   cwd?: string,
+  options?: Omit<BoundedCommandOptions, "cwd">,
 ): Promise<{ stdout: string; stderr: string }> {
-  const res = await execFileAsync(cmd, args, { cwd });
-  return { stdout: String(res.stdout ?? ""), stderr: String(res.stderr ?? "") };
+  return runBoundedCommand(cmd, args, { ...options, cwd });
 }
 
 export function findSectorBlueprint(sector?: string): SectorBlueprint {
