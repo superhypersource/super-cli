@@ -1,34 +1,28 @@
 name: CI
 
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Run unit tests
-        run: npm test
+    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@main
+    with:
+      node-version: "22"
+      install-command: "npm ci"
+      cache-npm: true
+      typecheck-command: "npm run typecheck"
+      test-command: "npm test"
+      extra-verify-command: "node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null"
 
   lint-and-secrets:
     name: Lint, format, and secret check
@@ -55,3 +49,8 @@ jobs:
 
       - name: Secret check
         run: npm run secret-check
+
+  security-hygiene:
+    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
+    with:
+      run-npm-audit: true

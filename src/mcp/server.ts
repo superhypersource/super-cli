@@ -3,7 +3,15 @@ import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS, executeCoreTool, findToolByName } from "../core/tools.ts";
 import type { JsonRpcId, JsonRpcRequest, JsonRpcResponse, ToolContext } from "../types.ts";
 
-const MCP_PROTOCOL_VERSION = "2024-11-05";
+export const MCP_PROTOCOL_VERSION = "2025-03-26";
+
+function isValidRequestId(value: unknown): value is JsonRpcId {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
 
 function okResponse(id: JsonRpcId, result: unknown): JsonRpcResponse {
   return { jsonrpc: "2.0", id, result };
@@ -35,10 +43,14 @@ export async function handleMcpMessage(
 
   const req = raw as Partial<JsonRpcRequest>;
   const hasId = Object.hasOwn(req, "id");
-  const id: JsonRpcId = req.id ?? null;
 
   if (req.jsonrpc !== "2.0" || typeof req.method !== "string") {
+    const id: JsonRpcId = hasId && isValidRequestId(req.id) ? req.id : null;
     return errorResponse(id, -32600, "Invalid JSON-RPC 2.0 request");
+  }
+
+  if (hasId && !isValidRequestId(req.id)) {
+    return errorResponse(null, -32600, "Invalid JSON-RPC 2.0 request id");
   }
 
   // Notifications carry no id and expect no reply.
@@ -46,7 +58,11 @@ export async function handleMcpMessage(
     return null;
   }
 
-  const params = req.params ?? {};
+  const id: JsonRpcId = req.id ?? null;
+  const params =
+    typeof req.params === "object" && req.params !== null && !Array.isArray(req.params)
+      ? req.params
+      : {};
 
   switch (req.method) {
     case "initialize":
@@ -144,12 +160,20 @@ export async function startMcpStdioServer(ctx: ToolContext): Promise<void> {
     const trimmed = line.trim();
     if (trimmed.length === 0) continue;
 
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      process.stdout.write(`${JSON.stringify(errorResponse(null, -32700, "Parse error"))}\n`);
+      continue;
+    }
+
     let response: JsonRpcResponse | null;
     try {
-      const parsed: unknown = JSON.parse(trimmed);
       response = await handleMcpMessage(parsed, ctx);
-    } catch {
-      response = errorResponse(null, -32700, "Parse error");
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      response = errorResponse(null, -32603, message);
     }
 
     if (response !== null) {

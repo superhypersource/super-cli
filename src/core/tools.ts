@@ -162,16 +162,42 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const requiredEntries = ["AGENTS.md", "LICENSE", ".gitignore", "design"];
+      const requiredEntries: ReadonlyArray<{ name: string; remediation: string }> = [
+        {
+          name: "AGENTS.md",
+          remediation:
+            "Add an AGENTS.md file documenting repository architecture and contributor guidelines.",
+        },
+        {
+          name: "LICENSE",
+          remediation: "Add an open-source LICENSE file (e.g., MIT or Apache-2.0).",
+        },
+        {
+          name: ".gitignore",
+          remediation:
+            "Add a .gitignore file to exclude dependencies, build outputs, and .env files.",
+        },
+        {
+          name: "design",
+          remediation: "Create a design/ directory for open-design assets (SVG or .penpot).",
+        },
+      ];
 
       const checks: DoctorCheck[] = await Promise.all(
-        requiredEntries.map(async (entry) => {
-          const exists = await pathExists(resolve(targetDir, entry));
-          return {
-            name: entry,
-            ok: exists,
-            detail: exists ? "present" : "missing",
-          };
+        requiredEntries.map(async ({ name, remediation }) => {
+          const exists = await pathExists(resolve(targetDir, name));
+          return exists
+            ? {
+                name,
+                ok: true,
+                detail: "present",
+              }
+            : {
+                name,
+                ok: false,
+                detail: "missing",
+                remediation,
+              };
         }),
       );
 

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
-import { handleMcpMessage } from "../src/mcp/server.ts";
+import { handleMcpMessage, MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 
 function makeContext(cwd = resolve(import.meta.dirname, "..")) {
   return {
@@ -33,23 +34,51 @@ async function seedRepoFixture(
   }
 }
 
-test("MCP initialize returns capabilities and serverInfo", async () => {
+test("MCP initialize returns protocol 2025-03-26, capabilities, and serverInfo", async () => {
   const res = await handleMcpMessage(
     { jsonrpc: "2.0", id: 1, method: "initialize" },
     makeContext(),
   );
 
   assert.ok(res && "result" in res);
-  const result = res.result as { serverInfo: { name: string } };
+  const result = res.result as { protocolVersion: string; serverInfo: { name: string } };
+  assert.equal(MCP_PROTOCOL_VERSION, "2025-03-26");
+  assert.equal(result.protocolVersion, "2025-03-26");
   assert.equal(result.serverInfo.name, "super-cli");
 });
 
-test("MCP notifications return null", async () => {
-  const res = await handleMcpMessage(
-    { jsonrpc: "2.0", method: "notifications/initialized" },
-    makeContext(),
+test("MCP ping, notifications, invalid requests (-32600), and unknown methods (-32601)", async () => {
+  const ctx = makeContext();
+
+  const pingRes = await handleMcpMessage({ jsonrpc: "2.0", id: "ping-1", method: "ping" }, ctx);
+  assert.deepEqual(pingRes, { jsonrpc: "2.0", id: "ping-1", result: {} });
+
+  assert.equal(
+    await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, ctx),
+    null,
   );
-  assert.equal(res, null);
+  assert.equal(
+    await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/custom" }, ctx),
+    null,
+  );
+
+  const nonObject = await handleMcpMessage(null, ctx);
+  assert.equal(nonObject?.error?.code, -32600);
+  const arrayPayload = await handleMcpMessage([], ctx);
+  assert.equal(arrayPayload?.error?.code, -32600);
+  const badVersion = await handleMcpMessage({ jsonrpc: "1.0", id: 9, method: "ping" }, ctx);
+  assert.equal(badVersion?.id, 9);
+  assert.equal(badVersion?.error?.code, -32600);
+  const missingMethod = await handleMcpMessage({ jsonrpc: "2.0", id: 10 }, ctx);
+  assert.equal(missingMethod?.id, 10);
+  assert.equal(missingMethod?.error?.code, -32600);
+
+  const unknownMethod = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 11, method: "unknown/method" },
+    ctx,
+  );
+  assert.equal(unknownMethod?.id, 11);
+  assert.equal(unknownMethod?.error?.code, -32601);
 });
 
 test("MCP tools/list and tools/call execute super_doctor", async () => {
@@ -210,4 +239,81 @@ test("MCP resources/read returns super://runtime", async () => {
   const result = res.result as { contents: Array<{ uri: string; text: string }> };
   assert.equal(result.contents[0].uri, "super://runtime");
   assert.equal(JSON.parse(result.contents[0].text).backend, "phase1-ts");
+});
+
+test("MCP stdio server processes lines sequentially and handles parse errors (-32700)", async () => {
+  const cliPath = resolve(import.meta.dirname, "..", "src", "cli.ts");
+  const child = spawn(process.execPath, [cliPath, "mcp"], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+
+  const frames = [
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+    "{not-valid-json",
+    "null",
+    JSON.stringify({ jsonrpc: "2.0", id: 3, method: "unknown/method" }),
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "super_doctor", arguments: {} },
+    }),
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "super_status", arguments: {} },
+    }),
+  ];
+
+  for (const line of frames) {
+    child.stdin.write(`${line}\n`);
+  }
+  child.stdin.end();
+
+  const exitCode = await new Promise<number | null>((resolveExit, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolveExit(code));
+  });
+
+  assert.equal(exitCode, 0, `stderr: ${stderr}`);
+  const responses = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          id: unknown;
+          result?: Record<string, unknown>;
+          error?: { code: number };
+        },
+    );
+
+  assert.equal(responses.length, 7);
+  assert.equal(responses[0].id, 1);
+  assert.equal(responses[0].result?.protocolVersion, "2025-03-26");
+  assert.equal(responses[1].id, 2);
+  assert.deepEqual(responses[1].result, {});
+  assert.equal(responses[2].id, null);
+  assert.equal(responses[2].error?.code, -32700);
+  assert.equal(responses[3].id, null);
+  assert.equal(responses[3].error?.code, -32600);
+  assert.equal(responses[4].id, 3);
+  assert.equal(responses[4].error?.code, -32601);
+  assert.equal(responses[5].id, 4);
+  assert.equal(responses[6].id, 5);
 });
