@@ -2,8 +2,15 @@ name: CI
 
 on:
   pull_request:
+    branches: [main]
   push:
     branches: [main]
+  schedule:
+    - cron: '35 5 * * 1'
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -15,10 +22,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -30,31 +37,17 @@ jobs:
         run: npm run lint
 
   verify:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Run unit tests
-        run: npm test
-
-      - name: Run local secret scan
-        run: npm run scan
+    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
+    with:
+      node-version: '22'
+      install-command: 'npm ci'
+      cache-npm: true
+      typecheck-command: 'npm run typecheck'
+      test-command: 'npm test'
+      extra-verify-command: 'node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null && npm run scan'
 
   security-hygiene:
-    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
+    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
     with:
       run-npm-audit: true
-      npm-audit-level: 'critical'
+      npm-audit-level: 'high'
