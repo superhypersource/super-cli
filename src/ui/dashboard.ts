@@ -113,18 +113,65 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
           }
         };
       }
-      if (tool === 'super_verify') {
+      if (tool === 'super_verify' || tool === 'super_forge_verify') {
         const doctor = simulateDemoTool('super_doctor', { path: ws });
         const scan = simulateDemoTool('super_secret_scan', { path: ws });
         const mesh = simulateDemoTool('super_mesh', { path: safeArgs.orgRoot || ws });
         return {
           ok: true,
-          summary: 'Verify PASSED: ' + doctor.summary + ' | ' + scan.summary + ' | ' + mesh.summary,
+          summary: 'Verify PASSED: [100%] ' + doctor.summary + ' | ' + scan.summary + ' | ' + mesh.summary,
           data: {
+            loop: 'verify',
+            ok: true,
             targetDir: ws,
             doctor: doctor.data,
             secretScan: scan.data,
-            mesh: mesh.data
+            mesh: mesh.data,
+            metric: { name: 'verification_pass_rate', value: 100, unit: 'percent', passed: true, threshold: 100 }
+          }
+        };
+      }
+      if (tool === 'super_forge_discover') {
+        const sector = (typeof safeArgs.sector === 'string' && safeArgs.sector.trim()) || 'retail';
+        return {
+          ok: true,
+          summary: 'Forge Discover [dry-run] (' + sector + ') — allowlisted_fork_rate: 100%',
+          data: {
+            loop: 'discover',
+            ok: true,
+            mode: 'dry-run',
+            sector: { id: sector },
+            metric: { name: 'allowlisted_fork_rate', value: 100, unit: 'percent', passed: true, threshold: 100 }
+          }
+        };
+      }
+      if (tool === 'super_forge_assemble') {
+        const sector = (typeof safeArgs.sector === 'string' && safeArgs.sector.trim()) || 'retail';
+        return {
+          ok: true,
+          summary: 'Forge Assemble [dry-run] (' + sector + ') — assembly_readiness_score: 50%',
+          data: {
+            loop: 'assemble',
+            ok: true,
+            mode: 'dry-run',
+            sector: { id: sector },
+            repostitchAvailable: false,
+            invocationMode: 'unavailable',
+            metric: { name: 'assembly_readiness_score', value: 50, unit: 'percent', passed: false, threshold: 100 }
+          }
+        };
+      }
+      if (tool === 'super_forge_containerize') {
+        const sector = (typeof safeArgs.sector === 'string' && safeArgs.sector.trim()) || 'retail';
+        return {
+          ok: true,
+          summary: 'Forge Containerize [dry-run] (' + sector + ') — container_readiness_score: 100%',
+          data: {
+            loop: 'containerize',
+            ok: true,
+            mode: 'dry-run',
+            sector: { id: sector },
+            metric: { name: 'container_readiness_score', value: 100, unit: 'percent', passed: true, threshold: 100 }
           }
         };
       }
