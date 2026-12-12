@@ -2,6 +2,11 @@ import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
+import { isPathWithinBase, resolveRealPath } from "./paths.ts";
+
+function sanitizeEnvValue(value: string): string {
+  return value.replace(/[\r\n]+/g, "");
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -148,14 +153,13 @@ export async function runForgePipeline(
 }> {
   const blueprint = findSectorBlueprint(input.sector);
   const query = (input.query || blueprint.searchQuery).trim();
-  const brandName = (input.brand || `${blueprint.id}-studio`).trim();
+  const brandName = sanitizeEnvValue(input.brand || `${blueprint.id}-studio`).trim() || `${blueprint.id}-studio`;
   const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
   const execute = Boolean(input.execute);
 
   const searchArgs = [
     "search",
     "repos",
-    query,
     "--license",
     "mit",
     "--license",
@@ -166,6 +170,8 @@ export async function runForgePipeline(
     "5",
     "--json",
     "fullName,license,stargazersCount,url",
+    "--",
+    query,
   ];
   const searchCommand = `gh ${searchArgs.join(" ")}`;
 
@@ -206,6 +212,14 @@ export async function runForgePipeline(
   const targetOutDir = input.outDir ? resolve(input.outDir) : undefined;
 
   if (execute && targetOutDir) {
+    const realOrgRoot = await resolveRealPath(input.orgRoot);
+    const realDevstackCli = await resolveRealPath(devstackCli);
+    if (!isPathWithinBase(realDevstackCli, realOrgRoot)) {
+      throw new Error(
+        `Invalid devstack CLI path: "${realDevstackCli}" resolves outside organization root "${realOrgRoot}".`,
+      );
+    }
+
     const targetParent = dirname(targetOutDir);
     const targetName = basename(targetOutDir);
     await mkdir(targetParent, { recursive: true });
@@ -238,13 +252,13 @@ export async function runForgePipeline(
       await writeFile(
         resolve(stagingDir, ".env.example"),
         Object.entries(whiteLabelEnv)
-          .map(([k, v]) => `${k}=${v}`)
+          .map(([k, v]) => `${k}=${sanitizeEnvValue(v)}`)
           .join("\n") + "\n",
         "utf8",
       );
 
       const devstackArgs = [
-        devstackCli,
+        realDevstackCli,
         "--pack",
         blueprint.devstackPack,
         "--brand",
@@ -255,7 +269,7 @@ export async function runForgePipeline(
         stagingParent,
         "--force",
       ];
-      await runner("node", devstackArgs, input.orgRoot);
+      await runner("node", devstackArgs, realOrgRoot);
 
       const targetExists = await access(targetOutDir).then(
         () => true,

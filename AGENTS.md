@@ -21,8 +21,12 @@ Instructions for AI coding agents and human contributors working in `super-cli`.
 
 ## Verification Commands
 
-```powershell
-node --test tests/*.test.ts
+```bash
+npm run typecheck
+npm test
+npm run doctor
+npm run scan
 node src/cli.ts --help
 node src/cli.ts doctor --json
+node ../hypergit/dist-cli/cli/hypergit.js secret-check --repo .
 ```
