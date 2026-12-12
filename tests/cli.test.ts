@@ -83,6 +83,26 @@ test("runCli scan flags synthetic secret and redacts output", async () => {
   }
 });
 
+test("runCli catches tool errors cleanly without uncaught exceptions", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const { out, err, io } = createTestIo(repoRoot);
+  const code = await runCli(["scan", "--path", "/nonexistent-super-cli-dir-xyz"], io);
+
+  assert.equal(code, 1);
+  assert.equal(out.length, 0);
+  assert.ok(err.some((line) => line.startsWith("Error:")));
+
+  const jsonRun = createTestIo(repoRoot);
+  const jsonCode = await runCli(
+    ["scan", "--path", "/nonexistent-super-cli-dir-xyz", "--json"],
+    jsonRun.io,
+  );
+  assert.equal(jsonCode, 1);
+  const payload = JSON.parse(jsonRun.out.join("\n")) as { ok: boolean; error: string };
+  assert.equal(payload.ok, false);
+  assert.ok(payload.error.length > 0);
+});
+
 test("scanSecrets passes on clean files with no findings", async () => {
   const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-clean-"));
   try {
