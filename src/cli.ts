@@ -20,6 +20,9 @@ export interface ParsedCliArgs {
   query?: string;
   brand?: string;
   out?: string;
+  forge?: string;
+  forgeHost?: string;
+  org?: string;
 }
 
 export interface CliIo {
@@ -51,13 +54,25 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.execute = true;
     } else if (token === "--strict") {
       parsed.strict = true;
-    } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
+    } else if (
+      token === "--sector" ||
+      token === "--query" ||
+      token === "--brand" ||
+      token === "--out" ||
+      token === "--forge" ||
+      token === "--forge-host" ||
+      token === "--org"
+    ) {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
         throw new Error(`Flag ${token} requires a value.`);
       }
-      const key = token.slice(2) as "sector" | "query" | "brand" | "out";
-      parsed[key] = next;
+      if (token === "--forge-host") {
+        parsed.forgeHost = next;
+      } else {
+        const key = token.slice(2) as "sector" | "query" | "brand" | "out" | "forge" | "org";
+        parsed[key] = next;
+      }
       i += 1;
     } else if (token === "--path" || token === "-p") {
       const next = argv[i + 1];
@@ -106,10 +121,13 @@ export function formatHelpText(): string {
     "  --path, -p <dir>   Target directory for doctor/scan/ui/mesh/forge",
     "  --port <port>      Port for `ui` web server (default: 4173)",
     "  --sector <name>    Sector blueprint for `forge` (retail|healthcare|realestate|coaching|enterprise)",
-    "  --query <text>     GitHub search query override for `forge`",
+    "  --query <text>     Forge search query override for `forge`",
     "  --brand <name>     White-label brand name for `forge`",
     "  --out <dir>        Output directory for `forge`",
-    "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
+    "  --forge <driver>   Forge provider for `forge` (github|forgejo|gitea|gitlab|generic)",
+    "  --forge-host <url> Self-hosted forge origin URL for `forge`",
+    "  --org <namespace>  Target organization/namespace for `forge` forks",
+    "  --execute          Run live forge search/fork or git clone and devstack-box generation in `forge`",
     "  --strict           Require multi-node MCP mesh validation in `mesh`",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
@@ -174,6 +192,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.query) toolArgs.query = args.query;
   if (args.brand) toolArgs.brand = args.brand;
   if (args.out) toolArgs.out = args.out;
+  if (args.forge) toolArgs.forge = args.forge;
+  if (args.forgeHost) toolArgs.forgeHost = args.forgeHost;
+  if (args.org) toolArgs.org = args.org;
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;
   const result = await tool.execute(toolArgs, ctx);

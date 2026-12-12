@@ -71,11 +71,14 @@ export const SECTOR_BLUEPRINTS: Record<string, SectorBlueprint> = {
   },
 };
 
+export type ForgeProvider = "github" | "forgejo" | "gitea" | "gitlab" | "generic";
+
 export interface CandidateRepo {
   fullName: string;
   license?: { spdx_id?: string | null; key?: string | null } | string | null;
   stargazersCount?: number;
   url?: string;
+  cloneUrl?: string;
 }
 
 export interface ForgeInput {
@@ -85,10 +88,332 @@ export interface ForgeInput {
   outDir?: string;
   orgRoot: string;
   execute?: boolean;
+  forge?: ForgeProvider;
+  forgeHost?: string;
+  targetOrg?: string;
+  token?: string;
+  repos?: string[];
+  fetchImpl?: typeof fetch;
 }
 
 export interface CommandRunner {
   (cmd: string, args: string[], cwd?: string): Promise<{ stdout: string; stderr: string }>;
+}
+
+export interface ForgeAdapter {
+  provider: ForgeProvider;
+  host: string;
+  targetOrg: string;
+  describeSearch(query: string): string;
+  describeFork(repo: string): string;
+  searchRepos(query: string): Promise<CandidateRepo[]>;
+  forkOrCloneRepo(candidate: CandidateRepo): Promise<{ repo: string; forkCommand: string; status: string }>;
+}
+
+const VALID_PROVIDERS = new Set<ForgeProvider>(["github", "forgejo", "gitea", "gitlab", "generic"]);
+
+function normalizeForgeOrigin(rawHost: string | undefined, provider: ForgeProvider): string {
+  const defaultHost =
+    provider === "gitlab"
+      ? "https://gitlab.com"
+      : provider === "forgejo" || provider === "gitea"
+        ? "https://codeberg.org"
+        : "https://github.com";
+  const candidate = (rawHost || defaultHost).trim().replace(/\/+$/, "");
+  if (!candidate) return defaultHost;
+  if (/^https?:\/\//i.test(candidate)) return candidate;
+  return `https://${candidate}`;
+}
+
+export function resolveForgeProvider(
+  explicitProvider?: string,
+  forgeHost?: string,
+): ForgeProvider {
+  if (explicitProvider) {
+    const normalized = explicitProvider.trim().toLowerCase() as ForgeProvider;
+    if (!VALID_PROVIDERS.has(normalized)) {
+      throw new Error(
+        `Unknown forge provider "${explicitProvider}". Valid providers: ${Array.from(VALID_PROVIDERS).join(", ")}`,
+      );
+    }
+    return normalized;
+  }
+  const hostLower = (forgeHost || "").trim().toLowerCase();
+  if (hostLower.includes("gitlab")) return "gitlab";
+  if (hostLower.includes("codeberg") || hostLower.includes("forgejo")) return "forgejo";
+  if (hostLower.includes("gitea")) return "gitea";
+  if (hostLower && !hostLower.includes("github.com")) return "generic";
+  return "github";
+}
+
+function resolveHostToken(provider: ForgeProvider, explicitToken?: string): string | undefined {
+  if (explicitToken && explicitToken.trim()) return explicitToken.trim();
+  if (provider === "github") return process.env.GITHUB_TOKEN || process.env.GH_TOKEN || undefined;
+  if (provider === "gitlab") return process.env.GITLAB_TOKEN || undefined;
+  if (provider === "forgejo") return process.env.FORGEJO_TOKEN || process.env.GITEA_TOKEN || undefined;
+  if (provider === "gitea") return process.env.GITEA_TOKEN || process.env.FORGEJO_TOKEN || undefined;
+  return undefined;
+}
+
+export function createForgeAdapter(
+  options: {
+    provider: ForgeProvider;
+    host: string;
+    targetOrg: string;
+    orgRoot: string;
+    token?: string;
+    repos?: string[];
+  },
+  runner: CommandRunner = defaultCommandRunner,
+  fetchImpl: typeof fetch = fetch,
+): ForgeAdapter {
+  const { provider, targetOrg, orgRoot, repos = [] } = options;
+  const origin = normalizeForgeOrigin(options.host, provider);
+  const token = resolveHostToken(provider, options.token);
+
+  if (provider === "github") {
+    const apiBase =
+      origin === "https://github.com" ? "https://api.github.com" : `${origin}/api/v3`;
+
+    const buildSearchArgs = (query: string) => [
+      "search",
+      "repos",
+      query,
+      "--license",
+      "mit",
+      "--license",
+      "apache-2.0",
+      "--sort",
+      "stars",
+      "--limit",
+      "5",
+      "--json",
+      "fullName,license,stargazersCount,url",
+    ];
+
+    return {
+      provider,
+      host: origin,
+      targetOrg,
+      describeSearch: (query) => `gh ${buildSearchArgs(query).join(" ")}`,
+      describeFork: (repo) => `gh repo fork ${repo} --org ${targetOrg} --clone=false`,
+      async searchRepos(query) {
+        const searchArgs = buildSearchArgs(query);
+        try {
+          const searchRes = await runner("gh", searchArgs, orgRoot);
+          return JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
+        } catch (ghErr) {
+          // Fallback to GitHub REST API if gh CLI is unavailable
+          const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const restUrl = `${apiBase}/search/repositories?q=${encodeURIComponent(query)}&sort=stars&per_page=5`;
+          const res = await fetchImpl(restUrl, { headers }).catch(() => null);
+          if (!res || !res.ok) {
+            throw ghErr;
+          }
+          const payload = (await res.json()) as {
+            items?: Array<{
+              full_name: string;
+              license?: { spdx_id?: string | null; key?: string | null } | null;
+              stargazers_count?: number;
+              html_url?: string;
+              clone_url?: string;
+            }>;
+          };
+          return (payload.items ?? []).map((item) => ({
+            fullName: item.full_name,
+            license: item.license ?? null,
+            stargazersCount: item.stargazers_count,
+            url: item.html_url,
+            cloneUrl: item.clone_url,
+          }));
+        }
+      },
+      async forkOrCloneRepo(candidate) {
+        const forkArgs = ["repo", "fork", candidate.fullName, "--org", targetOrg, "--clone=false"];
+        try {
+          await runner("gh", forkArgs, orgRoot);
+          return {
+            repo: candidate.fullName,
+            forkCommand: `gh ${forkArgs.join(" ")}`,
+            status: `forked-to-${targetOrg}`,
+          };
+        } catch (ghErr) {
+          if (!token) throw ghErr;
+          const [owner, repo] = candidate.fullName.split("/");
+          const forkUrl = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/forks`;
+          const res = await fetchImpl(forkUrl, {
+            method: "POST",
+            headers: {
+              Accept: "application/vnd.github+json",
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ organization: targetOrg }),
+          });
+          if (!res.ok) {
+            throw new Error(`GitHub REST fork failed (${res.status})`);
+          }
+          return {
+            repo: candidate.fullName,
+            forkCommand: `POST ${forkUrl} (organization=${targetOrg})`,
+            status: `forked-to-${targetOrg}`,
+          };
+        }
+      },
+    };
+  }
+
+  if (provider === "forgejo" || provider === "gitea") {
+    return {
+      provider,
+      host: origin,
+      targetOrg,
+      describeSearch: (query) =>
+        `GET ${origin}/api/v1/repos/search?q=${encodeURIComponent(query)}&limit=5`,
+      describeFork: (repo) =>
+        `POST ${origin}/api/v1/repos/${repo}/forks (organization=${targetOrg})`,
+      async searchRepos(query) {
+        const headers: Record<string, string> = { Accept: "application/json" };
+        if (token) headers.Authorization = `token ${token}`;
+        const url = `${origin}/api/v1/repos/search?q=${encodeURIComponent(query)}&limit=5`;
+        const res = await fetchImpl(url, { headers });
+        if (!res.ok) {
+          throw new Error(`${provider} search failed (${res.status})`);
+        }
+        const payload = (await res.json()) as {
+          data?: Array<{
+            full_name: string;
+            stars_count?: number;
+            html_url?: string;
+            clone_url?: string;
+            license?: string | { spdx_id?: string | null } | null;
+          }>;
+        };
+        return (payload.data ?? []).map((item) => ({
+          fullName: item.full_name,
+          license: item.license ?? null,
+          stargazersCount: item.stars_count,
+          url: item.html_url,
+          cloneUrl: item.clone_url,
+        }));
+      },
+      async forkOrCloneRepo(candidate) {
+        const [owner, repo] = candidate.fullName.split("/");
+        const forkUrl = `${origin}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/forks`;
+        const headers: Record<string, string> = {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        };
+        if (token) headers.Authorization = `token ${token}`;
+        const res = await fetchImpl(forkUrl, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ organization: targetOrg }),
+        });
+        if (!res.ok) {
+          throw new Error(`${provider} fork failed (${res.status})`);
+        }
+        return {
+          repo: candidate.fullName,
+          forkCommand: `POST ${forkUrl} (organization=${targetOrg})`,
+          status: `forked-to-${targetOrg}`,
+        };
+      },
+    };
+  }
+
+  if (provider === "gitlab") {
+    return {
+      provider,
+      host: origin,
+      targetOrg,
+      describeSearch: (query) =>
+        `GET ${origin}/api/v4/projects?search=${encodeURIComponent(query)}&per_page=5&license=true`,
+      describeFork: (repo) =>
+        `POST ${origin}/api/v4/projects/${encodeURIComponent(repo)}/fork (namespace_path=${targetOrg})`,
+      async searchRepos(query) {
+        const headers: Record<string, string> = { Accept: "application/json" };
+        if (token) headers["PRIVATE-TOKEN"] = token;
+        const url = `${origin}/api/v4/projects?search=${encodeURIComponent(query)}&per_page=5&license=true`;
+        const res = await fetchImpl(url, { headers });
+        if (!res.ok) {
+          throw new Error(`GitLab search failed (${res.status})`);
+        }
+        const items = (await res.json()) as Array<{
+          path_with_namespace: string;
+          star_count?: number;
+          web_url?: string;
+          http_url_to_repo?: string;
+          license?: { key?: string | null; name?: string | null } | null;
+        }>;
+        return items.map((item) => ({
+          fullName: item.path_with_namespace,
+          license: item.license ? { key: item.license.key, spdx_id: item.license.key } : null,
+          stargazersCount: item.star_count,
+          url: item.web_url,
+          cloneUrl: item.http_url_to_repo,
+        }));
+      },
+      async forkOrCloneRepo(candidate) {
+        const encoded = encodeURIComponent(candidate.fullName);
+        const forkUrl = `${origin}/api/v4/projects/${encoded}/fork`;
+        const headers: Record<string, string> = {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        };
+        if (token) headers["PRIVATE-TOKEN"] = token;
+        const res = await fetchImpl(forkUrl, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ namespace_path: targetOrg }),
+        });
+        if (!res.ok) {
+          throw new Error(`GitLab fork failed (${res.status})`);
+        }
+        return {
+          repo: candidate.fullName,
+          forkCommand: `POST ${forkUrl} (namespace_path=${targetOrg})`,
+          status: `forked-to-${targetOrg}`,
+        };
+      },
+    };
+  }
+
+  // Generic Git clone fallback when forge search/fork APIs are unavailable
+  return {
+    provider: "generic",
+    host: origin,
+    targetOrg,
+    describeSearch: (query) =>
+      `git ls-remote (generic Git fallback; no forge search API for "${query}")`,
+    describeFork: (repo) => `git clone --depth 1 ${repo}`,
+    async searchRepos() {
+      return repos.map((repoUrl) => {
+        const cleaned = repoUrl.trim().replace(/\/+$/, "");
+        const tail = cleaned.split(/[/:]/).filter(Boolean).slice(-2).join("/").replace(/\.git$/i, "");
+        return {
+          fullName: tail || cleaned,
+          license: "mit",
+          url: cleaned,
+          cloneUrl: cleaned,
+        };
+      });
+    },
+    async forkOrCloneRepo(candidate) {
+      const cloneUrl = candidate.cloneUrl || candidate.url || candidate.fullName;
+      const folderName =
+        candidate.fullName.split("/").pop()?.replace(/[^a-zA-Z0-9_-]/g, "-") || "cloned-repo";
+      const dest = resolve(orgRoot, ".forge-clones", folderName);
+      const cloneArgs = ["clone", "--depth", "1", cloneUrl, dest];
+      await runner("git", cloneArgs, orgRoot);
+      return {
+        repo: candidate.fullName,
+        forkCommand: `git ${cloneArgs.join(" ")}`,
+        status: `cloned-local-${folderName}`,
+      };
+    },
+  };
 }
 
 async function defaultCommandRunner(
@@ -127,8 +452,16 @@ export async function runForgePipeline(
   mode: "dry-run" | "executed";
   sector: SectorBlueprint;
   brandName: string;
+  forge: {
+    provider: ForgeProvider;
+    host: string;
+    targetOrg: string;
+  };
   stages: {
     discoverAndFork: {
+      provider: ForgeProvider;
+      host: string;
+      targetOrg: string;
       searchCommand: string;
       forkTargets: Array<{ repo: string; forkCommand: string; status: string }>;
     };
@@ -152,42 +485,43 @@ export async function runForgePipeline(
   const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
   const execute = Boolean(input.execute);
 
-  const searchArgs = [
-    "search",
-    "repos",
-    query,
-    "--license",
-    "mit",
-    "--license",
-    "apache-2.0",
-    "--sort",
-    "stars",
-    "--limit",
-    "5",
-    "--json",
-    "fullName,license,stargazersCount,url",
-  ];
-  const searchCommand = `gh ${searchArgs.join(" ")}`;
+  const provider = resolveForgeProvider(input.forge, input.forgeHost);
+  const targetOrg = (input.targetOrg || process.env.SUPER_FORGE_ORG || "superhypersource").trim();
+  const adapter = createForgeAdapter(
+    {
+      provider,
+      host: input.forgeHost || "",
+      targetOrg,
+      orgRoot: input.orgRoot,
+      token: input.token,
+      repos: input.repos,
+    },
+    runner,
+    input.fetchImpl,
+  );
 
+  const searchCommand = adapter.describeSearch(query);
   const forkTargets: Array<{ repo: string; forkCommand: string; status: string }> = [];
 
   if (execute) {
     try {
-      const searchRes = await runner("gh", searchArgs, input.orgRoot);
-      const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
-      const safeRepos = filterPermissiveRepos(rawList).slice(0, 2);
+      const rawList = await adapter.searchRepos(query);
+      const safeRepos =
+        provider === "generic" ? rawList.slice(0, 2) : filterPermissiveRepos(rawList).slice(0, 2);
       for (const candidate of safeRepos) {
-        const forkArgs = ["repo", "fork", candidate.fullName, "--org", "superhypersource", "--clone=false"];
-        await runner("gh", forkArgs, input.orgRoot);
+        const result = await adapter.forkOrCloneRepo(candidate);
+        forkTargets.push(result);
+      }
+      if (safeRepos.length === 0 && provider === "generic") {
         forkTargets.push({
-          repo: candidate.fullName,
-          forkCommand: `gh ${forkArgs.join(" ")}`,
-          status: "forked-to-superhypersource",
+          repo: "generic-git-fallback",
+          forkCommand: adapter.describeFork("<git-remote-url>"),
+          status: "skipped: pass explicit repos for generic git clone fallback",
         });
       }
     } catch (err) {
       forkTargets.push({
-        repo: "github-discovery",
+        repo: `${provider}-discovery`,
         forkCommand: searchCommand,
         status: `skipped: ${err instanceof Error ? err.message : String(err)}`,
       });
@@ -195,8 +529,8 @@ export async function runForgePipeline(
   } else {
     forkTargets.push({
       repo: "<discovered-mit-or-apache-repo>",
-      forkCommand: "gh repo fork <owner/repo> --org superhypersource --clone=false",
-      status: "planned (pass --execute to run gh search + fork)",
+      forkCommand: adapter.describeFork("<owner/repo>"),
+      status: `planned (pass --execute to run ${provider} search + fork/clone)`,
     });
   }
 
@@ -222,6 +556,11 @@ export async function runForgePipeline(
         {
           productName: brandName,
           sector: blueprint.id,
+          forge: {
+            provider: adapter.provider,
+            host: adapter.host,
+            targetOrg: adapter.targetOrg,
+          },
           repostitchPreset: blueprint.repostitchPreset,
           recommendedModules: blueprint.recommendedModules,
           whiteLabelEnv,
@@ -267,8 +606,16 @@ export async function runForgePipeline(
     mode: execute ? "executed" : "dry-run",
     sector: blueprint,
     brandName,
+    forge: {
+      provider: adapter.provider,
+      host: adapter.host,
+      targetOrg: adapter.targetOrg,
+    },
     stages: {
       discoverAndFork: {
+        provider: adapter.provider,
+        host: adapter.host,
+        targetOrg: adapter.targetOrg,
         searchCommand,
         forkTargets,
       },

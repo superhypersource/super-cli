@@ -26,6 +26,11 @@ test("UI server serves Mission Control HTML and executes live tools + MCP calls"
     const html = await htmlRes.text();
     assert.ok(html.includes("Super CLI"));
     assert.ok(html.includes("MCP JSON-RPC 2.0 Inspector"));
+    assert.doesNotMatch(
+      html,
+      /(fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.tailwindcss\.com|cdn\.jsdelivr\.net)/i,
+      "Mission Control HTML must not load external CDNs or Google Fonts",
+    );
     assert.ok(
       html.includes(`${CORE_TOOLS.length}/${CORE_TOOLS.length} SYNCED`),
       `Expected ${CORE_TOOLS.length}/${CORE_TOOLS.length} SYNCED in Mission Control HTML`,

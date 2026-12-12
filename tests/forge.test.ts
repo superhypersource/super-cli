@@ -152,3 +152,134 @@ test("CLI forge and verify commands emit valid JSON reports in standalone and mu
     ]);
   }
 });
+
+test("runForgePipeline supports Forgejo, GitLab, generic Git fallback, and custom org/host without gh", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-multi-forge-"));
+  try {
+    // 1. Forgejo REST adapter with custom host and targetOrg
+    const forgejoRequests: Array<{ url: string; method: string; auth?: string; body?: string }> = [];
+    const forgejoFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      forgejoRequests.push({
+        url,
+        method: init?.method ?? "GET",
+        auth: headers.Authorization,
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      if (url.includes("/api/v1/repos/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { full_name: "community/clinic-ui", license: "MIT", stars_count: 42 },
+              { full_name: "restricted/gpl-app", license: "GPL-3.0", stars_count: 99 },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ full_name: "acme-health/clinic-ui" }), {
+        status: 202,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const forgejoRes = await runForgePipeline({
+      sector: "healthcare",
+      orgRoot,
+      forge: "forgejo",
+      forgeHost: "https://forge.internal.example",
+      targetOrg: "acme-health",
+      token: "fj-test-token",
+      execute: true,
+      fetchImpl: forgejoFetch,
+    });
+    assert.equal(forgejoRes.forge.provider, "forgejo");
+    assert.equal(forgejoRes.forge.host, "https://forge.internal.example");
+    assert.equal(forgejoRes.forge.targetOrg, "acme-health");
+    assert.equal(forgejoRes.stages.discoverAndFork.forkTargets.length, 1);
+    assert.equal(forgejoRes.stages.discoverAndFork.forkTargets[0].status, "forked-to-acme-health");
+    assert.equal(forgejoRequests[0].auth, "token fj-test-token");
+    assert.equal(forgejoRequests[1].method, "POST");
+    assert.ok(forgejoRequests[1].body?.includes('"organization":"acme-health"'));
+
+    // 2. GitLab REST adapter with PRIVATE-TOKEN header and custom namespace
+    const gitlabRequests: Array<{ url: string; method: string; token?: string; body?: string }> = [];
+    const gitlabFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      gitlabRequests.push({
+        url,
+        method: init?.method ?? "GET",
+        token: headers["PRIVATE-TOKEN"],
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      if (url.includes("/api/v4/projects?search=")) {
+        return new Response(
+          JSON.stringify([
+            { path_with_namespace: "open-team/pos-web", license: { key: "apache-2.0" }, star_count: 15 },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ path_with_namespace: "my-corp/pos-web" }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const gitlabRes = await runForgePipeline({
+      sector: "retail",
+      orgRoot,
+      forge: "gitlab",
+      forgeHost: "https://gitlab.corp.local",
+      targetOrg: "my-corp",
+      token: "gl-test-token",
+      execute: true,
+      fetchImpl: gitlabFetch,
+    });
+    assert.equal(gitlabRes.forge.provider, "gitlab");
+    assert.equal(gitlabRes.stages.discoverAndFork.forkTargets[0].status, "forked-to-my-corp");
+    assert.equal(gitlabRequests[0].token, "gl-test-token");
+    assert.ok(gitlabRequests[1].body?.includes('"namespace_path":"my-corp"'));
+
+    // 3. Generic Git clone fallback
+    const gitCalls: Array<{ cmd: string; args: string[] }> = [];
+    const genericRes = await runForgePipeline(
+      {
+        sector: "enterprise",
+        orgRoot,
+        forge: "generic",
+        forgeHost: "https://git.airgap.local",
+        targetOrg: "internal-team",
+        repos: ["https://git.airgap.local/internal-team/erp-core.git"],
+        execute: true,
+      },
+      async (cmd, args) => {
+        gitCalls.push({ cmd, args });
+        return { stdout: "", stderr: "" };
+      },
+    );
+    assert.equal(genericRes.forge.provider, "generic");
+    assert.equal(genericRes.stages.discoverAndFork.forkTargets[0].status, "cloned-local-erp-core");
+    assert.ok(gitCalls.some((c) => c.cmd === "git" && c.args[0] === "clone"));
+
+    // 4. CLI arg parsing for --forge, --forge-host, --org
+    const parsed = parseCliArgs([
+      "forge",
+      "--sector",
+      "retail",
+      "--forge",
+      "forgejo",
+      "--forge-host",
+      "https://codeberg.org",
+      "--org",
+      "my-team",
+    ]);
+    assert.equal(parsed.forge, "forgejo");
+    assert.equal(parsed.forgeHost, "https://codeberg.org");
+    assert.equal(parsed.org, "my-team");
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
+});

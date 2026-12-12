@@ -1,6 +1,6 @@
 import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { runForgePipeline } from "./forge.ts";
+import { runForgePipeline, type ForgeProvider } from "./forge.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
@@ -376,9 +376,21 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           type: "string",
           description: "Optional super-oss organization root directory.",
         },
+        forge: {
+          type: "string",
+          description: "Forge provider: github | forgejo | gitea | gitlab | generic.",
+        },
+        forgeHost: {
+          type: "string",
+          description: "Forge host origin URL (e.g. https://codeberg.org or https://gitlab.example.com).",
+        },
+        org: {
+          type: "string",
+          description: "Target organization or namespace for forks (defaults to SUPER_FORGE_ORG or superhypersource).",
+        },
         execute: {
           type: "boolean",
-          description: "When true, execute gh search/fork and devstack-box generation; otherwise return dry-run plan.",
+          description: "When true, execute forge search/fork or git clone and devstack-box generation; otherwise return dry-run plan.",
         },
       },
       additionalProperties: false,
@@ -410,6 +422,9 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         brand: typeof args.brand === "string" ? args.brand : undefined,
         outDir: typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined,
         orgRoot,
+        forge: typeof args.forge === "string" ? (args.forge as ForgeProvider) : undefined,
+        forgeHost: typeof args.forgeHost === "string" ? args.forgeHost : undefined,
+        targetOrg: typeof args.org === "string" ? args.org : undefined,
         execute: Boolean(args.execute),
       });
 
