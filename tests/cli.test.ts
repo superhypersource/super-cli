@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { parseCliArgs, runCli } from "../src/cli.ts";
+import { createRuntimeBackend } from "../src/core/runtime.ts";
 import { CORE_TOOLS } from "../src/core/tools.ts";
 
 const execFileAsync = promisify(execFile);
@@ -40,7 +41,7 @@ test("runCli status --json returns runtime metadata", async () => {
   assert.equal(err.length, 0);
   const payload = JSON.parse(out.join("\n"));
   assert.equal(payload.ok, true);
-  assert.equal(payload.data.backend, "phase1-ts");
+  assert.equal(payload.data.backend, createRuntimeBackend().id);
 });
 
 test("runCli doctor passes on super-cli repo", async () => {

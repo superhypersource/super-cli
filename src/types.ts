@@ -14,17 +14,28 @@ export interface RuntimeInfo {
   cwd: string;
 }
 
+export type SecretSeverity = "CRITICAL" | "HIGH" | "WARN";
+
 export interface SecretFinding {
   file: string;
   line: number;
   rule: string;
+  ruleId: string;
+  title: string;
+  severity: SecretSeverity;
+  entropy: number;
   preview: string;
+  remediation: string;
 }
 
 export interface SecretScanReport {
   targetDir: string;
   backend: RuntimeBackendId;
   filesScanned: number;
+  scannedLines: number;
+  criticalCount: number;
+  highCount: number;
+  warnCount: number;
   findings: SecretFinding[];
   passed: boolean;
 }
