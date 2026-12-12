@@ -298,7 +298,18 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;
   if (args.probe) toolArgs.probe = true;
-  const result = await tool.execute(toolArgs, ctx);
+  let result: ToolExecutionResult;
+  try {
+    result = await tool.execute(toolArgs, ctx);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (args.json) {
+      io.stdout(JSON.stringify({ ok: false, summary: message, error: message }, null, 2));
+    } else {
+      io.stderr(`Error: ${message}`);
+    }
+    return 1;
+  }
 
   if (args.json) {
     io.stdout(JSON.stringify(result, null, 2));

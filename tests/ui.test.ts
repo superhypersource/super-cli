@@ -108,6 +108,72 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
     assert.equal(mcpPayload.id, 7);
     assert.equal(mcpPayload.result.isError, false);
 
+    // Malformed JSON returns HTTP 400 with -32700 Parse error
+    const parseErrRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: "{not valid json",
+    });
+    assert.equal(parseErrRes.status, 400);
+    const parseErrPayload = (await parseErrRes.json()) as {
+      id: unknown;
+      error: { code: number };
+    };
+    assert.equal(parseErrPayload.id, null);
+    assert.equal(parseErrPayload.error.code, -32700);
+
+    // Invalid tool arguments preserve request id and never return -32700
+    const invalidArgsRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "req-invalid-1",
+        method: "tools/call",
+        params: { name: "super_forge", arguments: { sector: "unknown-sector" } },
+      }),
+    });
+    assert.equal(invalidArgsRes.status, 200);
+    const invalidArgsPayload = (await invalidArgsRes.json()) as {
+      id: string;
+      error: { code: number };
+    };
+    assert.equal(invalidArgsPayload.id, "req-invalid-1");
+    assert.equal(invalidArgsPayload.error.code, -32602);
+
+    // Missing path error preserves request id and never returns -32700
+    const missingPathRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 99,
+        method: "tools/call",
+        params: {
+          name: "super_secret_scan",
+          arguments: { path: "/nonexistent-super-cli-path-xyz" },
+        },
+      }),
+    });
+    assert.equal(missingPathRes.status, 200);
+    const missingPathPayload = (await missingPathRes.json()) as {
+      id: number;
+      result?: { isError: boolean };
+      error?: { code: number };
+    };
+    assert.equal(missingPathPayload.id, 99);
+    assert.notEqual(missingPathPayload.error?.code, -32700);
+    assert.equal(missingPathPayload.result?.isError, true);
+
     for (const { tool, args } of [
       { tool: "super_mesh", args: { path: repoRoot, strict: false } },
       { tool: "super_verify", args: { path: repoRoot } },
