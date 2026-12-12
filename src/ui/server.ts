@@ -64,7 +64,7 @@ export function createUiServer(ctx: ToolContext, options: UiServerOptions = {}):
 
     if (method === "GET" && pathname === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(renderMissionControlHtml(ctx.cwd));
+      res.end(renderMissionControlHtml(ctx.cwd, { mode: "live" }));
       return;
     }
 
