@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
 import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
@@ -19,6 +20,7 @@ export interface ParsedCliArgs {
   sector?: string;
   query?: string;
   brand?: string;
+  org?: string;
   out?: string;
 }
 
@@ -51,12 +53,18 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.execute = true;
     } else if (token === "--strict") {
       parsed.strict = true;
-    } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
+    } else if (
+      token === "--sector" ||
+      token === "--query" ||
+      token === "--brand" ||
+      token === "--org" ||
+      token === "--out"
+    ) {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
         throw new Error(`Flag ${token} requires a value.`);
       }
-      const key = token.slice(2) as "sector" | "query" | "brand" | "out";
+      const key = token.slice(2) as "sector" | "query" | "brand" | "org" | "out";
       parsed[key] = next;
       i += 1;
     } else if (token === "--path" || token === "-p") {
@@ -108,6 +116,7 @@ export function formatHelpText(): string {
     "  --sector <name>    Sector blueprint for `forge` (retail|healthcare|realestate|coaching|enterprise)",
     "  --query <text>     GitHub search query override for `forge`",
     "  --brand <name>     White-label brand name for `forge`",
+    "  --org <name>       Target GitHub organization for `forge` forks",
     "  --out <dir>        Output directory for `forge`",
     "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
     "  --strict           Require multi-node MCP mesh validation in `mesh`",
@@ -136,25 +145,23 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 0;
   }
 
-  const ctx: ToolContext = {
-    cwd: args.path ? args.path : io.cwd,
-    backend: createRuntimeBackend(),
-  };
+  const resolvedPath = args.path ? resolve(io.cwd, args.path) : undefined;
+  const backend = createRuntimeBackend();
 
   if (args.command === "mcp") {
-    await startMcpStdioServer(ctx);
+    await startMcpStdioServer({ cwd: resolvedPath ?? io.cwd, backend });
     return 0;
   }
 
   if (args.command === "ui") {
     const port = args.port ?? 4173;
-    const server = await startUiServer(ctx, port);
+    const server = await startUiServer({ cwd: resolvedPath ?? io.cwd, backend }, port);
     const addr = server.address();
     const boundPort = typeof addr === "object" && addr ? addr.port : port;
     io.stdout(`Super CLI Mission Control running at http://127.0.0.1:${boundPort}`);
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolveStop) => {
       const close = () => {
-        server.close(() => resolve());
+        server.close(() => resolveStop());
       };
       process.once("SIGINT", close);
       process.once("SIGTERM", close);
@@ -168,11 +175,18 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 2;
   }
 
+  const toolAcceptsPath = Object.prototype.hasOwnProperty.call(tool.inputSchema.properties, "path");
+  const ctx: ToolContext = {
+    cwd: toolAcceptsPath ? io.cwd : (resolvedPath ?? io.cwd),
+    backend,
+  };
+
   const toolArgs: Record<string, unknown> = {};
-  if (args.path) toolArgs.path = args.path;
+  if (resolvedPath && toolAcceptsPath) toolArgs.path = resolvedPath;
   if (args.sector) toolArgs.sector = args.sector;
   if (args.query) toolArgs.query = args.query;
   if (args.brand) toolArgs.brand = args.brand;
+  if (args.org) toolArgs.org = args.org;
   if (args.out) toolArgs.out = args.out;
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;

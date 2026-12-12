@@ -6,6 +6,7 @@ import type {
   JsonRpcRequest,
   JsonRpcResponse,
   ToolContext,
+  ToolJsonSchema,
 } from "../types.ts";
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
@@ -20,6 +21,82 @@ function errorResponse(id: JsonRpcId, code: number, message: string, data?: unkn
     id,
     error: data === undefined ? { code, message } : { code, message, data },
   };
+}
+
+function describeJsonType(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+function matchesSchemaType(expectedType: string, value: unknown): boolean {
+  switch (expectedType) {
+    case "string":
+      return typeof value === "string";
+    case "boolean":
+      return typeof value === "boolean";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return typeof value === "object" && value !== null && !Array.isArray(value);
+    case "null":
+      return value === null;
+    default:
+      return true;
+  }
+}
+
+export function validateToolArguments(
+  schema: ToolJsonSchema,
+  rawArgs: unknown,
+): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  if (rawArgs !== undefined && (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))) {
+    return { ok: false, error: `Invalid arguments: expected object, got ${describeJsonType(rawArgs)}` };
+  }
+
+  const args = (rawArgs ?? {}) as Record<string, unknown>;
+
+  if (Array.isArray(schema.required)) {
+    for (const key of schema.required) {
+      if (!Object.prototype.hasOwnProperty.call(args, key) || args[key] === undefined) {
+        return { ok: false, error: `Missing required argument: ${key}` };
+      }
+    }
+  }
+
+  for (const [key, value] of Object.entries(args)) {
+    const propSchema = schema.properties[key];
+    if (!propSchema) {
+      if (schema.additionalProperties === false) {
+        return { ok: false, error: `Unknown argument: ${key}` };
+      }
+      continue;
+    }
+
+    if (!matchesSchemaType(propSchema.type, value)) {
+      return {
+        ok: false,
+        error: `Invalid argument "${key}": expected ${propSchema.type}, got ${describeJsonType(value)}`,
+      };
+    }
+  }
+
+  return { ok: true, args };
+}
+
+function extractRequestId(parsed: unknown): JsonRpcId {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const candidate = (parsed as { id?: unknown }).id;
+  if (typeof candidate === "string" || typeof candidate === "number") {
+    return candidate;
+  }
+  return null;
 }
 
 /**
@@ -44,6 +121,13 @@ export async function handleMcpMessage(
   // Notifications carry no id and expect no reply.
   if (!hasId) {
     return null;
+  }
+
+  if (
+    req.params !== undefined &&
+    (typeof req.params !== "object" || req.params === null || Array.isArray(req.params))
+  ) {
+    return errorResponse(id, -32602, "Invalid params: expected object");
   }
 
   const params = req.params ?? {};
@@ -76,16 +160,16 @@ export async function handleMcpMessage(
 
     case "tools/call": {
       const toolName = params.name;
-      if (typeof toolName !== "string" || !findToolByName(toolName)) {
+      const tool = typeof toolName === "string" ? findToolByName(toolName) : undefined;
+      if (!tool) {
         return errorResponse(id, -32602, `Unknown or missing tool name: ${String(toolName)}`);
       }
-      const rawArgs = params.arguments;
-      const toolArgs =
-        typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
-          ? (rawArgs as Record<string, unknown>)
-          : {};
+      const validation = validateToolArguments(tool.inputSchema, params.arguments);
+      if (!validation.ok) {
+        return errorResponse(id, -32602, validation.error);
+      }
 
-      const result = await executeCoreTool(toolName, toolArgs, ctx);
+      const result = await executeCoreTool(tool.name, validation.args, ctx);
       return okResponse(id, {
         content: [
           {
@@ -130,13 +214,23 @@ export async function handleMcpMessage(
   }
 }
 
+export interface McpStdioIo {
+  input?: NodeJS.ReadableStream;
+  output?: NodeJS.WritableStream;
+}
+
 /**
  * Starts the newline-delimited JSON-RPC 2.0 MCP stdio server.
  * Diagnostics must go to stderr so stdout remains strictly valid JSON-RPC frames.
  */
-export async function startMcpStdioServer(ctx: ToolContext): Promise<void> {
+export async function startMcpStdioServer(
+  ctx: ToolContext,
+  io: McpStdioIo = {},
+): Promise<void> {
+  const input = io.input ?? process.stdin;
+  const output = io.output ?? process.stdout;
   const rl = createInterface({
-    input: process.stdin,
+    input,
     crlfDelay: Infinity,
   });
 
@@ -144,16 +238,25 @@ export async function startMcpStdioServer(ctx: ToolContext): Promise<void> {
     const trimmed = line.trim();
     if (trimmed.length === 0) continue;
 
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      output.write(`${JSON.stringify(errorResponse(null, -32700, "Parse error"))}\n`);
+      continue;
+    }
+
     let response: JsonRpcResponse | null;
     try {
-      const parsed: unknown = JSON.parse(trimmed);
       response = await handleMcpMessage(parsed, ctx);
-    } catch {
-      response = errorResponse(null, -32700, "Parse error");
+    } catch (err) {
+      const reqId = extractRequestId(parsed);
+      const message = err instanceof Error ? err.message : "Internal error";
+      response = errorResponse(reqId, -32603, `Internal error: ${message}`);
     }
 
     if (response !== null) {
-      process.stdout.write(`${JSON.stringify(response)}\n`);
+      output.write(`${JSON.stringify(response)}\n`);
     }
   }
 }

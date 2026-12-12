@@ -1,6 +1,7 @@
 import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
+import { runVerificationGates } from "./verify.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
@@ -9,31 +10,45 @@ import type {
   ToolExecutionResult,
 } from "../types.ts";
 
-const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: string[] }> = {
+interface RoleMapEntry {
+  kind: "mcp-server" | "docs";
+  role: string;
+  powers: string[];
+  mcpEntry: string[];
+  docEntry?: string[];
+}
+
+const ROLE_MAP: Record<string, RoleMapEntry> = {
   "super-cli": {
+    kind: "mcp-server",
     role: "Central Nervous System (Diagnostics, Doctor & Mesh Router)",
     powers: ["repostitch", "hypergit", "devstack-box"],
     mcpEntry: ["src/mcp/server.ts"],
   },
   hypergit: {
+    kind: "mcp-server",
     role: "Memory & Safety Cortex (Git DAG, Diff, PR Review & Secret Gates)",
     powers: ["super-cli", "repostitch", "devstack-box"],
     mcpEntry: ["mcp/server.ts", "dist-cli/mcp/server.js"],
   },
   repostitch: {
+    kind: "mcp-server",
     role: "Creation & UI Cortex (Multi-Repo Canvas, WebContainers & Possibility Engine)",
     powers: ["devstack-box", "hypergit"],
     mcpEntry: ["bin/repostitch.mjs", "src/services/containerBundler.ts"],
   },
   "devstack-box": {
+    kind: "mcp-server",
     role: "Deployment & Container Hands (Idea Planner, Business Packs & Docker Studio)",
     powers: ["repostitch", "super-cli"],
     mcpEntry: ["src/mcp.js"],
   },
   ".github": {
+    kind: "docs",
     role: "Org Constitution (Manifesto, Shared Identity & Open-Design Standards)",
     powers: ["super-cli", "hypergit", "repostitch", "devstack-box"],
-    mcpEntry: ["MANIFESTO.md"],
+    mcpEntry: [],
+    docEntry: ["MANIFESTO.md"],
   },
 };
 
@@ -58,7 +73,19 @@ function resolveTargetDir(rawPath: unknown, fallbackCwd: string): string {
 }
 
 async function hasMcpEntry(dir: string, name: string): Promise<boolean> {
-  const entries = ROLE_MAP[name]?.mcpEntry ?? [...DEFAULT_MCP_ENTRIES];
+  const roleMeta = ROLE_MAP[name];
+  if (roleMeta && roleMeta.kind === "docs") {
+    return false;
+  }
+  const entries = roleMeta?.mcpEntry ?? [...DEFAULT_MCP_ENTRIES];
+  if (entries.length === 0) return false;
+  const results = await Promise.all(entries.map((p) => pathExists(resolve(dir, p))));
+  return results.some(Boolean);
+}
+
+async function hasDocEntry(dir: string, name: string): Promise<boolean> {
+  const entries = ROLE_MAP[name]?.docEntry ?? [];
+  if (entries.length === 0) return false;
   const results = await Promise.all(entries.map((p) => pathExists(resolve(dir, p))));
   return results.some(Boolean);
 }
@@ -100,25 +127,29 @@ async function hasSiblingOrgNodes(orgCandidate: string, activeName: string): Pro
 }
 
 async function inspectMeshNode(dir: string, name: string) {
-  const meta = ROLE_MAP[name] ?? {
+  const meta: RoleMapEntry = ROLE_MAP[name] ?? {
+    kind: "mcp-server",
     role: "Ecosystem Module",
     powers: [],
     mcpEntry: [...DEFAULT_MCP_ENTRIES],
   };
-  const [hasAgents, hasLicense, hasGitignore, hasDesign, mcpPresent] = await Promise.all([
+  const [hasAgents, hasLicense, hasGitignore, hasDesign, mcpPresent, docsPresent] = await Promise.all([
     pathExists(resolve(dir, "AGENTS.md")),
     pathExists(resolve(dir, "LICENSE")),
     pathExists(resolve(dir, ".gitignore")),
     pathExists(resolve(dir, "design")),
     hasMcpEntry(dir, name),
+    hasDocEntry(dir, name),
   ]);
 
   return {
     name,
     path: dir,
+    kind: meta.kind,
     role: meta.role,
     powers: meta.powers,
-    mcpReady: mcpPresent,
+    mcpReady: meta.kind === "mcp-server" && mcpPresent,
+    ...(meta.kind === "docs" ? { docsReady: docsPresent } : {}),
     manifestoReady: hasAgents && hasLicense && hasGitignore && hasDesign,
     checks: { agents: hasAgents, license: hasLicense, gitignore: hasGitignore, design: hasDesign },
   };
@@ -287,10 +318,11 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       const strictMultiNode = Boolean(args.strict) || mode === "multi-node";
       const ok = strictMultiNode ? nodes.length > 0 && mcpNodes >= 2 : nodes.length > 0 && mcpNodes >= 1;
       const nextActions = nodes
-        .filter((n) => !n.manifestoReady || !n.mcpReady)
-        .map((n) =>
-          `${n.name}: ${!n.mcpReady ? "add MCP/bridge entry" : ""}${!n.mcpReady && !n.manifestoReady ? " + " : ""}${!n.manifestoReady ? "add missing AGENTS.md/LICENSE/.gitignore/design" : ""}`
-        );
+        .filter((n) => !n.manifestoReady || (n.kind === "mcp-server" && !n.mcpReady))
+        .map((n) => {
+          const needsMcp = n.kind === "mcp-server" && !n.mcpReady;
+          return `${n.name}: ${needsMcp ? "add MCP/bridge entry" : ""}${needsMcp && !n.manifestoReady ? " + " : ""}${!n.manifestoReady ? "add missing AGENTS.md/LICENSE/.gitignore/design" : ""}`;
+        });
 
       return {
         ok,
@@ -312,7 +344,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_verify",
     cliCommand: "verify",
     description:
-      "Run super_doctor, super_secret_scan, and super_mesh together on a target repo or forged product.",
+      "Run super_doctor, super_secret_scan, super_mesh, and detected typecheck/test/build/cargo gates on a target repo or forged product.",
     inputSchema: {
       type: "object",
       properties: {
@@ -329,21 +361,38 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const [doctor, secretScan, mesh] = await Promise.all([
+      const meshArgs = args.orgRoot
+        ? { path: args.orgRoot }
+        : args.path
+          ? { path: targetDir }
+          : {};
+      const [doctor, secretScan, mesh, gates] = await Promise.all([
         executeCoreTool("super_doctor", { path: targetDir }, ctx),
         executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
-        executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
+        executeCoreTool("super_mesh", meshArgs, ctx),
+        runVerificationGates(targetDir),
       ]);
 
-      const allPassed = doctor.ok && secretScan.ok && mesh.ok;
+      const gatesSummary =
+        gates.total === 0
+          ? "Gates: none detected"
+          : gates.passed
+            ? `Gates: ${gates.passedCount + gates.skippedCount}/${gates.total} passed`
+            : `Gates: ${gates.failedCount}/${gates.total} failed (${gates.gates
+                .filter((g) => !g.ok)
+                .map((g) => g.name)
+                .join(", ")})`;
+
+      const allPassed = doctor.ok && secretScan.ok && mesh.ok && gates.passed;
       return {
         ok: allPassed,
-        summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: ${doctor.summary} | ${secretScan.summary} | ${mesh.summary}`,
+        summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: ${doctor.summary} | ${secretScan.summary} | ${mesh.summary} | ${gatesSummary}`,
         data: {
           targetDir,
           doctor: doctor.data,
           secretScan: secretScan.data,
           mesh: mesh.data,
+          gates,
         },
       };
     },
@@ -368,6 +417,10 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           type: "string",
           description: "White-label brand name for generated product configs.",
         },
+        org: {
+          type: "string",
+          description: "Optional GitHub organization to fork discovered repositories into.",
+        },
         out: {
           type: "string",
           description: "Output directory for forged product assembly and container files.",
@@ -378,7 +431,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         },
         execute: {
           type: "boolean",
-          description: "When true, execute gh search/fork and devstack-box generation; otherwise return dry-run plan.",
+          description: "When true, execute gh search/fork, repostitch stitch, and devstack-box generation; otherwise return dry-run plan.",
         },
       },
       additionalProperties: false,
@@ -408,6 +461,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         sector: typeof args.sector === "string" ? args.sector : undefined,
         query: typeof args.query === "string" ? args.query : undefined,
         brand: typeof args.brand === "string" ? args.brand : undefined,
+        org: typeof args.org === "string" ? args.org : undefined,
         outDir: typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined,
         orgRoot,
         execute: Boolean(args.execute),
@@ -430,8 +484,9 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         ctx,
       );
 
+      const ok = forgeReport.ok && verify.ok;
       return {
-        ok: verify.ok,
+        ok,
         summary: `Forge [${forgeReport.mode}] (${forgeReport.sector.id}) -> ${verify.summary}`,
         data: {
           ...forgeReport,
