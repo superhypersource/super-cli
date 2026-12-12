@@ -1,7 +1,12 @@
 import { execFile } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
+import { isPathWithinBase, resolveRealPath } from "./paths.ts";
+
+function sanitizeEnvValue(value: string): string {
+  return value.replace(/[\r\n]+/g, "");
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -82,16 +87,10 @@ export interface ForgeInput {
   sector?: string;
   query?: string;
   brand?: string;
-  org?: string;
   outDir?: string;
   orgRoot: string;
+  org?: string;
   execute?: boolean;
-}
-
-export interface ForgeStageError {
-  code: string;
-  message: string;
-  command?: string;
 }
 
 export interface CommandRunner {
@@ -105,26 +104,6 @@ async function defaultCommandRunner(
 ): Promise<{ stdout: string; stderr: string }> {
   const res = await execFileAsync(cmd, args, { cwd });
   return { stdout: String(res.stdout ?? ""), stderr: String(res.stderr ?? "") };
-}
-
-function formatShellArg(arg: string): string {
-  if (/[\s"'\\]/.test(arg)) {
-    return `"${arg.replace(/["\\]/g, "\\$&")}"`;
-  }
-  return arg;
-}
-
-function formatCommand(cmd: string, args: string[]): string {
-  return [cmd, ...args.map(formatShellArg)].join(" ");
-}
-
-async function pathExists(targetPath: string): Promise<boolean> {
-  try {
-    await access(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function findSectorBlueprint(sector?: string): SectorBlueprint {
@@ -151,46 +130,37 @@ export async function runForgePipeline(
   input: ForgeInput,
   runner: CommandRunner = defaultCommandRunner,
 ): Promise<{
-  ok: boolean;
   mode: "dry-run" | "executed";
-  org?: string;
   sector: SectorBlueprint;
   brandName: string;
   stages: {
     discoverAndFork: {
       searchCommand: string;
-      org?: string;
       forkTargets: Array<{ repo: string; forkCommand: string; status: string }>;
     };
     stitchAssembly: {
       repostitchRoot: string;
-      repostitchCli: string;
-      command: string;
       preset: string;
       whiteLabelEnv: Record<string, string>;
-      executed: boolean;
-      error?: ForgeStageError;
+      writtenManifest?: string;
     };
     containerize: {
       devstackCommand: string;
       pack: string;
       executed: boolean;
       outputDir?: string;
-      error?: ForgeStageError;
     };
   };
 }> {
   const blueprint = findSectorBlueprint(input.sector);
   const query = (input.query || blueprint.searchQuery).trim();
-  const brandName = (input.brand || `${blueprint.id}-studio`).trim();
-  const targetOrg = input.org?.trim() || undefined;
+  const brandName = sanitizeEnvValue(input.brand || `${blueprint.id}-studio`).trim() || `${blueprint.id}-studio`;
   const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
   const execute = Boolean(input.execute);
 
   const searchArgs = [
     "search",
     "repos",
-    query,
     "--license",
     "mit",
     "--license",
@@ -201,49 +171,45 @@ export async function runForgePipeline(
     "5",
     "--json",
     "fullName,license,stargazersCount,url",
+    "--",
+    query,
   ];
-  const searchCommand = formatCommand("gh", searchArgs);
+  const searchCommand = `gh ${searchArgs.join(" ")}`;
 
+  const targetOrg = input.org?.trim() || undefined;
   const forkTargets: Array<{ repo: string; forkCommand: string; status: string }> = [];
-  const discoveredRepos: string[] = [];
 
   if (execute) {
-    try {
-      const searchRes = await runner("gh", searchArgs, input.orgRoot);
-      const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
-      const safeRepos = filterPermissiveRepos(rawList).slice(0, 2);
-      for (const candidate of safeRepos) {
-        discoveredRepos.push(candidate.fullName);
-        const forkArgs = targetOrg
-          ? ["repo", "fork", candidate.fullName, "--org", targetOrg, "--clone=false"]
-          : ["repo", "fork", candidate.fullName, "--clone=false"];
-        await runner("gh", forkArgs, input.orgRoot);
-        forkTargets.push({
-          repo: candidate.fullName,
-          forkCommand: formatCommand("gh", forkArgs),
-          status: targetOrg ? `forked-to-${targetOrg}` : "forked",
-        });
-      }
-    } catch (err) {
+    const searchRes = await runner("gh", searchArgs, input.orgRoot);
+    const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
+    const safeRepos = filterPermissiveRepos(rawList).slice(0, 2);
+    for (const candidate of safeRepos) {
+      const forkArgs = [
+        "repo",
+        "fork",
+        candidate.fullName,
+        ...(targetOrg ? ["--org", targetOrg] : []),
+        "--clone=false",
+      ];
+      await runner("gh", forkArgs, input.orgRoot);
       forkTargets.push({
-        repo: "github-discovery",
-        forkCommand: searchCommand,
-        status: `skipped: ${err instanceof Error ? err.message : String(err)}`,
+        repo: candidate.fullName,
+        forkCommand: `gh ${forkArgs.join(" ")}`,
+        status: targetOrg ? `forked-to-${targetOrg}` : "forked",
       });
     }
   } else {
-    const plannedForkArgs = targetOrg
-      ? ["repo", "fork", "<owner/repo>", "--org", targetOrg, "--clone=false"]
-      : ["repo", "fork", "<owner/repo>", "--clone=false"];
+    const dryForkCommand = targetOrg
+      ? `gh repo fork <owner/repo> --org ${targetOrg} --clone=false`
+      : "gh repo fork <owner/repo> --clone=false";
     forkTargets.push({
       repo: "<discovered-mit-or-apache-repo>",
-      forkCommand: formatCommand("gh", plannedForkArgs),
+      forkCommand: dryForkCommand,
       status: "planned (pass --execute to run gh search + fork)",
     });
   }
 
   const repostitchRoot = resolve(input.orgRoot, "repostitch");
-  const repostitchCli = resolve(repostitchRoot, "bin", "repostitch.mjs");
   const devstackCli = resolve(input.orgRoot, "devstack-box", "bin", "devstack.js");
   const whiteLabelEnv = {
     BRAND_NAME: brandName,
@@ -252,111 +218,115 @@ export async function runForgePipeline(
     API_BASE_URL: "http://localhost:8000",
   };
 
+  let writtenManifest: string | undefined;
+  let containerExecuted = false;
   const targetOutDir = input.outDir ? resolve(input.outDir) : undefined;
 
-  const repostitchArgs = [
-    repostitchCli,
-    "stitch",
-    ...discoveredRepos.flatMap((repo) => ["--repo", repo]),
-    "--preset",
-    blueprint.repostitchPreset,
-    "--name",
-    brandName,
-    ...(targetOutDir ? ["--out", targetOutDir] : []),
-    "--json",
-  ];
-  const stitchCommand = formatCommand("node", repostitchArgs);
-
-  const devstackArgs = targetOutDir
-    ? [
-        devstackCli,
-        "--pack",
-        blueprint.devstackPack,
-        "--brand",
-        brandName,
-        "--name",
-        basename(targetOutDir),
-        "--out",
-        dirname(targetOutDir),
-        "--force",
-      ]
-    : [
-        devstackCli,
-        "--pack",
-        blueprint.devstackPack,
-        "--brand",
-        brandName,
-        "--name",
-        slug,
-      ];
-  const devstackCommand = formatCommand("node", devstackArgs);
-
-  let stitchExecuted = false;
-  let stitchError: ForgeStageError | undefined;
-  let containerExecuted = false;
-  let containerError: ForgeStageError | undefined;
-
   if (execute && targetOutDir) {
-    if (!(await pathExists(repostitchCli))) {
-      stitchError = {
-        code: "REPOSTITCH_NOT_FOUND",
-        message: `repostitch CLI not found at ${repostitchCli}`,
-        command: stitchCommand,
-      };
-    } else {
-      try {
-        await runner("node", repostitchArgs, input.orgRoot);
-        stitchExecuted = true;
-      } catch (err) {
-        stitchError = {
-          code: "REPOSTITCH_EXECUTION_FAILED",
-          message: err instanceof Error ? err.message : String(err),
-          command: stitchCommand,
-        };
-      }
+    const realOrgRoot = await resolveRealPath(input.orgRoot);
+    const realDevstackCli = await resolveRealPath(devstackCli);
+    if (!isPathWithinBase(realDevstackCli, realOrgRoot)) {
+      throw new Error(
+        `Invalid devstack CLI path: "${realDevstackCli}" resolves outside organization root "${realOrgRoot}".`,
+      );
     }
 
-    if (!stitchError) {
-      try {
-        await runner("node", devstackArgs, input.orgRoot);
-        containerExecuted = true;
-      } catch (err) {
-        containerError = {
-          code: "DEVSTACK_EXECUTION_FAILED",
-          message: err instanceof Error ? err.message : String(err),
-          command: devstackCommand,
-        };
+    const targetParent = dirname(targetOutDir);
+    const targetName = basename(targetOutDir);
+    await mkdir(targetParent, { recursive: true });
+    const stagingParent = await mkdtemp(resolve(targetParent, ".super-forge-stage-"));
+    const stagingDir = resolve(stagingParent, targetName);
+    const backupDir = resolve(stagingParent, ".backup");
+    let movedExistingToBackup = false;
+
+    try {
+      await mkdir(stagingDir, { recursive: true });
+      const stagedManifestPath = resolve(stagingDir, "repostitch.forge.json");
+      await writeFile(
+        stagedManifestPath,
+        JSON.stringify(
+          {
+            productName: brandName,
+            sector: blueprint.id,
+            repostitchPreset: blueprint.repostitchPreset,
+            recommendedModules: blueprint.recommendedModules,
+            whiteLabelEnv,
+            forkedRepos: forkTargets.map((f) => f.repo),
+          },
+          null,
+          2,
+        ) + "\n",
+        "utf8",
+      );
+
+      // Seed .env.example inside staging before running devstack-box --pack
+      await writeFile(
+        resolve(stagingDir, ".env.example"),
+        Object.entries(whiteLabelEnv)
+          .map(([k, v]) => `${k}=${sanitizeEnvValue(v)}`)
+          .join("\n") + "\n",
+        "utf8",
+      );
+
+      const devstackArgs = [
+        realDevstackCli,
+        "--pack",
+        blueprint.devstackPack,
+        "--brand",
+        brandName,
+        "--name",
+        targetName,
+        "--out",
+        stagingParent,
+        "--force",
+      ];
+      await runner("node", devstackArgs, realOrgRoot);
+
+      const targetExists = await access(targetOutDir).then(
+        () => true,
+        () => false,
+      );
+      if (targetExists) {
+        await rename(targetOutDir, backupDir);
+        movedExistingToBackup = true;
       }
+      await rename(stagingDir, targetOutDir);
+      writtenManifest = resolve(targetOutDir, "repostitch.forge.json");
+      containerExecuted = true;
+    } catch (err) {
+      if (movedExistingToBackup) {
+        await rename(backupDir, targetOutDir).catch(() => {});
+      }
+      throw err;
+    } finally {
+      await rm(stagingParent, { recursive: true, force: true });
     }
   }
 
+  const devstackCommand = targetOutDir
+    ? `node "${devstackCli}" --pack ${blueprint.devstackPack} --brand "${brandName}" --name ${basename(targetOutDir)} --out "${dirname(targetOutDir)}" --force`
+    : `node "${devstackCli}" --pack ${blueprint.devstackPack} --brand "${brandName}" --name ${slug}`;
+
   return {
-    ok: !stitchError && !containerError,
     mode: execute ? "executed" : "dry-run",
-    ...(targetOrg ? { org: targetOrg } : {}),
     sector: blueprint,
     brandName,
     stages: {
       discoverAndFork: {
         searchCommand,
-        ...(targetOrg ? { org: targetOrg } : {}),
         forkTargets,
       },
       stitchAssembly: {
         repostitchRoot,
-        repostitchCli,
-        command: stitchCommand,
         preset: blueprint.repostitchPreset,
         whiteLabelEnv,
-        executed: stitchExecuted,
-        ...(stitchError ? { error: stitchError } : {}),
+        writtenManifest,
       },
       containerize: {
         devstackCommand,
         pack: blueprint.devstackPack,
         executed: containerExecuted,
         outputDir: targetOutDir,
-        ...(containerError ? { error: containerError } : {}),
       },
     },
   };

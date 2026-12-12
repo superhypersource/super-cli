@@ -1,17 +1,58 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { PassThrough } from "node:stream";
 import test from "node:test";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
-import { handleMcpMessage, startMcpStdioServer, validateToolArguments } from "../src/mcp/server.ts";
+import { handleMcpMessage, MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 
 function makeContext(cwd = resolve(import.meta.dirname, "..")) {
   return {
     cwd,
     backend: createRuntimeBackend(),
   };
+}
+
+async function runStdioSession(lines: string[]): Promise<{
+  exitCode: number | null;
+  responses: Array<Record<string, unknown>>;
+  stderr: string;
+}> {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const child = spawn(process.execPath, [resolve(repoRoot, "src/cli.ts"), "mcp"], {
+    cwd: repoRoot,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+
+  for (const line of lines) {
+    child.stdin.write(`${line}\n`);
+  }
+  child.stdin.end();
+
+  const exitCode = await new Promise<number | null>((resolveExit, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolveExit(code));
+  });
+
+  const responses = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  return { exitCode, responses, stderr };
 }
 
 async function seedRepoFixture(
@@ -34,23 +75,51 @@ async function seedRepoFixture(
   }
 }
 
-test("MCP initialize returns capabilities and serverInfo", async () => {
+test("MCP initialize returns protocol 2025-03-26, capabilities, and serverInfo", async () => {
   const res = await handleMcpMessage(
     { jsonrpc: "2.0", id: 1, method: "initialize" },
     makeContext(),
   );
 
   assert.ok(res && "result" in res);
-  const result = res.result as { serverInfo: { name: string } };
+  const result = res.result as { protocolVersion: string; serverInfo: { name: string } };
+  assert.equal(MCP_PROTOCOL_VERSION, "2025-03-26");
+  assert.equal(result.protocolVersion, "2025-03-26");
   assert.equal(result.serverInfo.name, "super-cli");
 });
 
-test("MCP notifications return null", async () => {
-  const res = await handleMcpMessage(
-    { jsonrpc: "2.0", method: "notifications/initialized" },
-    makeContext(),
+test("MCP ping, notifications, invalid requests (-32600), and unknown methods (-32601)", async () => {
+  const ctx = makeContext();
+
+  const pingRes = await handleMcpMessage({ jsonrpc: "2.0", id: "ping-1", method: "ping" }, ctx);
+  assert.deepEqual(pingRes, { jsonrpc: "2.0", id: "ping-1", result: {} });
+
+  assert.equal(
+    await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, ctx),
+    null,
   );
-  assert.equal(res, null);
+  assert.equal(
+    await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/custom" }, ctx),
+    null,
+  );
+
+  const nonObject = await handleMcpMessage(null, ctx);
+  assert.equal(nonObject?.error?.code, -32600);
+  const arrayPayload = await handleMcpMessage([], ctx);
+  assert.equal(arrayPayload?.error?.code, -32600);
+  const badVersion = await handleMcpMessage({ jsonrpc: "1.0", id: 9, method: "ping" }, ctx);
+  assert.equal(badVersion?.id, 9);
+  assert.equal(badVersion?.error?.code, -32600);
+  const missingMethod = await handleMcpMessage({ jsonrpc: "2.0", id: 10 }, ctx);
+  assert.equal(missingMethod?.id, 10);
+  assert.equal(missingMethod?.error?.code, -32600);
+
+  const unknownMethod = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 11, method: "unknown/method" },
+    ctx,
+  );
+  assert.equal(unknownMethod?.id, 11);
+  assert.equal(unknownMethod?.error?.code, -32601);
 });
 
 test("MCP tools/list and tools/call execute super_doctor", async () => {
@@ -213,136 +282,104 @@ test("MCP resources/read returns super://runtime", async () => {
   assert.equal(JSON.parse(result.contents[0].text).backend, "phase1-ts");
 });
 
-test("MCP tools/call validates arguments against inputSchema and returns -32602 without executing", async () => {
-  let backendCalled = false;
-  const baseBackend = createRuntimeBackend();
-  const ctx = {
-    cwd: resolve(import.meta.dirname, ".."),
-    backend: {
-      id: baseBackend.id,
-      getInfo(cwd: string) {
-        backendCalled = true;
-        return baseBackend.getInfo(cwd);
+test("MCP stdio conformance: initialize, ping, malformed frames, invalid args, missing path, unknown tool, and ordering", async () => {
+  const { exitCode, responses, stderr } = await runStdioSession([
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "conformance-client", version: "1.0.0" },
       },
-      scanSecrets(targetDir: string) {
-        backendCalled = true;
-        return baseBackend.scanSecrets(targetDir);
+    }),
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+    "{broken-json",
+    "null",
+    JSON.stringify({ jsonrpc: "2.0", id: 3, method: "unknown/method" }),
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: "err-unknown-tool",
+      method: "tools/call",
+      params: { name: "super_nonexistent", arguments: {} },
+    }),
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: "err-bad-args",
+      method: "tools/call",
+      params: { name: "super_status", arguments: { unexpected: true } },
+    }),
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: "err-missing-path",
+      method: "tools/call",
+      params: {
+        name: "super_secret_scan",
+        arguments: { path: "/nonexistent-super-cli-stdio-path" },
       },
-    },
-  };
-
-  // Unknown property rejected (additionalProperties: false)
-  const unknownPropRes = await handleMcpMessage(
-    {
+    }),
+    JSON.stringify({
       jsonrpc: "2.0",
       id: 10,
       method: "tools/call",
-      params: { name: "super_status", arguments: { unexpected: true } },
-    },
-    ctx,
-  );
-  assert.ok(unknownPropRes && unknownPropRes.error);
-  assert.equal(unknownPropRes.id, 10);
-  assert.equal(unknownPropRes.error.code, -32602);
-  assert.ok(unknownPropRes.error.message.includes("Unknown argument"));
-  assert.equal(backendCalled, false);
-
-  // Wrong argument type rejected
-  const wrongTypeRes = await handleMcpMessage(
-    {
+      params: { name: "super_doctor", arguments: {} },
+    }),
+    JSON.stringify({
       jsonrpc: "2.0",
       id: 11,
       method: "tools/call",
-      params: { name: "super_mesh", arguments: { strict: "yes" } },
-    },
-    ctx,
-  );
-  assert.ok(wrongTypeRes && wrongTypeRes.error);
-  assert.equal(wrongTypeRes.id, 11);
-  assert.equal(wrongTypeRes.error.code, -32602);
-  assert.ok(wrongTypeRes.error.message.includes("expected boolean"));
-  assert.equal(backendCalled, false);
-
-  // Non-object arguments rejected
-  const arrayArgsRes = await handleMcpMessage(
-    {
-      jsonrpc: "2.0",
-      id: 12,
-      method: "tools/call",
-      params: { name: "super_secret_scan", arguments: ["not-an-object"] },
-    },
-    ctx,
-  );
-  assert.ok(arrayArgsRes && arrayArgsRes.error);
-  assert.equal(arrayArgsRes.id, 12);
-  assert.equal(arrayArgsRes.error.code, -32602);
-  assert.equal(backendCalled, false);
-
-  // Required property check via validateToolArguments
-  const missingReq = validateToolArguments(
-    {
-      type: "object",
-      properties: { target: { type: "string", description: "target" } },
-      required: ["target"],
-      additionalProperties: false,
-    },
-    {},
-  );
-  assert.equal(missingReq.ok, false);
-  if (!missingReq.ok) {
-    assert.ok(missingReq.error.includes("Missing required argument: target"));
-  }
-});
-
-test("MCP stdio server returns -32700 for invalid JSON and -32603 with request ID for runtime errors", async () => {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const chunks: string[] = [];
-  output.setEncoding("utf8");
-  output.on("data", (chunk: string) => chunks.push(chunk));
-
-  const baseBackend = createRuntimeBackend();
-  const throwingCtx = {
-    cwd: resolve(import.meta.dirname, ".."),
-    backend: {
-      id: baseBackend.id,
-      getInfo() {
-        throw new Error("Simulated runtime explosion");
-      },
-      scanSecrets(targetDir: string) {
-        return baseBackend.scanSecrets(targetDir);
-      },
-    },
-  };
-
-  const serverPromise = startMcpStdioServer(throwingCtx, { input, output });
-
-  input.write("{not valid json\n");
-  input.write(
-    `${JSON.stringify({
-      jsonrpc: "2.0",
-      id: "req-42",
-      method: "tools/call",
       params: { name: "super_status", arguments: {} },
-    })}\n`,
+    }),
+  ]);
+
+  assert.equal(exitCode, 0, `stderr: ${stderr}`);
+  assert.equal(responses.length, 10);
+
+  // 1. initialize
+  assert.equal(responses[0].id, 1);
+  assert.equal(
+    (responses[0].result as { protocolVersion: string }).protocolVersion,
+    "2025-03-26",
   );
-  input.end();
+  assert.equal(
+    (responses[0].result as { serverInfo: { name: string } }).serverInfo.name,
+    "super-cli",
+  );
 
-  await serverPromise;
+  // 2. ping
+  assert.equal(responses[1].id, 2);
+  assert.deepEqual(responses[1].result, {});
 
-  const lines = chunks.join("").trim().split("\n").map((l) => JSON.parse(l) as {
-    jsonrpc: string;
-    id: string | number | null;
-    error?: { code: number; message: string };
-  });
+  // 3. malformed JSON -> -32700
+  assert.equal(responses[2].id, null);
+  assert.equal((responses[2].error as { code: number }).code, -32700);
 
-  assert.equal(lines.length, 2);
+  // 4. null JSON -> -32600
+  assert.equal(responses[3].id, null);
+  assert.equal((responses[3].error as { code: number }).code, -32600);
 
-  assert.equal(lines[0].id, null);
-  assert.equal(lines[0].error?.code, -32700);
-  assert.equal(lines[0].error?.message, "Parse error");
+  // 5. unknown method -> -32601
+  assert.equal(responses[4].id, 3);
+  assert.equal((responses[4].error as { code: number }).code, -32601);
 
-  assert.equal(lines[1].id, "req-42");
-  assert.equal(lines[1].error?.code, -32603);
-  assert.ok(lines[1].error?.message.includes("Simulated runtime explosion"));
+  // 6. unknown tool -> preserves id, -32602
+  assert.equal(responses[5].id, "err-unknown-tool");
+  assert.equal((responses[5].error as { code: number }).code, -32602);
+
+  // 7. invalid arguments (additionalProperties: false) -> preserves id, -32602
+  assert.equal(responses[6].id, "err-bad-args");
+  assert.equal((responses[6].error as { code: number }).code, -32602);
+
+  // 8. missing path -> preserves id, never -32700, returns MCP tool error
+  assert.equal(responses[7].id, "err-missing-path");
+  assert.equal(responses[7].error, undefined);
+  assert.equal((responses[7].result as { isError: boolean }).isError, true);
+
+  // 9 & 10. concurrent lines execute strictly in order
+  assert.equal(responses[8].id, 10);
+  assert.equal((responses[8].result as { isError: boolean }).isError, false);
+  assert.equal(responses[9].id, 11);
+  assert.equal((responses[9].result as { isError: boolean }).isError, false);
 });

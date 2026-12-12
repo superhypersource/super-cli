@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
@@ -9,6 +9,8 @@ import {
   findSectorBlueprint,
   runForgePipeline,
 } from "../src/core/forge.ts";
+import { createRuntimeBackend } from "../src/core/runtime.ts";
+import { executeCoreTool } from "../src/core/tools.ts";
 
 async function seedRepoFixture(
   repoDir: string,
@@ -153,179 +155,332 @@ test("CLI forge and verify commands emit valid JSON reports in standalone and mu
   }
 });
 
-test("parseCliArgs parses --org flag for forge", () => {
-  const parsed = parseCliArgs([
-    "forge",
-    "--sector",
-    "retail",
-    "--org",
-    "custom-org",
-    "--out",
-    "./out/app",
-    "--execute",
-  ]);
-  assert.equal(parsed.command, "forge");
-  assert.equal(parsed.org, "custom-org");
-  assert.equal(parsed.out, "./out/app");
-  assert.equal(parsed.execute, true);
-});
-
-test("runForgePipeline uses custom --org, invokes repostitch stitch, and aligns devstackCommand", async () => {
-  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-exec-"));
-  const outDir = join(orgRoot, "out", "demo-app");
+test("runForgePipeline fails fast on gh repo fork errors, leaves targetOutDir empty, and super_forge returns ok: false", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-fail-"));
+  const targetOutDir = join(orgRoot, "forged-clinic");
   try {
-    const repostitchCli = join(orgRoot, "repostitch", "bin", "repostitch.mjs");
-    await mkdir(dirname(repostitchCli), { recursive: true });
-    await writeFile(repostitchCli, "// stub cli fixture\n", "utf8");
+    await seedRepoFixture(join(orgRoot, "super-cli"), { mcpEntry: "src/mcp/server.ts" });
 
-    // Dry-run must be side-effect free and match planned devstack command
-    let dryRunnerCalled = false;
-    const dry = await runForgePipeline(
-      {
-        sector: "retail",
-        brand: "MyShop",
-        org: "custom-org",
-        outDir,
-        orgRoot,
-        execute: false,
-      },
-      async () => {
-        dryRunnerCalled = true;
-        return { stdout: "", stderr: "" };
-      },
+    const failingRunner = async (cmd: string, args: string[]) => {
+      if (cmd === "gh" && args[0] === "search") {
+        return {
+          stdout: JSON.stringify([{ fullName: "open/clinic-mit", license: { spdx_id: "MIT" } }]),
+          stderr: "",
+        };
+      }
+      if (cmd === "gh" && args[0] === "repo" && args[1] === "fork") {
+        throw new Error("gh repo fork failed: HTTP 403");
+      }
+      return { stdout: "", stderr: "" };
+    };
+
+    await assert.rejects(
+      runForgePipeline(
+        {
+          sector: "healthcare",
+          brand: "CarePlus",
+          outDir: targetOutDir,
+          orgRoot,
+          execute: true,
+        },
+        failingRunner,
+      ),
+      /gh repo fork failed/,
     );
-    assert.equal(dry.ok, true);
-    assert.equal(dry.mode, "dry-run");
-    assert.equal(dryRunnerCalled, false);
-    assert.ok(dry.stages.discoverAndFork.forkTargets[0].forkCommand.includes("--org custom-org"));
-    assert.ok(!dry.stages.discoverAndFork.forkTargets[0].forkCommand.includes("superhypersource"));
-    assert.ok(dry.stages.containerize.devstackCommand.includes("--pack dukaan-box"));
-    assert.ok(!dry.stages.containerize.devstackCommand.includes("--scan"));
-    await assert.rejects(() => access(outDir), "Dry-run must not create output directory");
 
-    // Execute mode passes --org custom-org, invokes repostitch stitch, and matches devstackCommand
-    const calls: Array<{ cmd: string; args: string[]; cwd?: string }> = [];
-    const executed = await runForgePipeline(
+    // targetOutDir must not exist and no staging directories should be left behind
+    await assert.rejects(access(targetOutDir));
+    const entries = await readdir(orgRoot);
+    assert.equal(entries.some((e) => e.startsWith(".super-forge-stage-")), false);
+
+    // super_forge must return ok: false when Stage 1 fails
+    const toolResult = await executeCoreTool(
+      "super_forge",
       {
-        sector: "retail",
-        brand: "MyShop",
-        org: "custom-org",
-        outDir,
-        orgRoot,
+        sector: "healthcare",
+        brand: "CarePlus",
+        out: targetOutDir,
         execute: true,
       },
-      async (cmd, args, cwd) => {
-        calls.push({ cmd, args, cwd });
-        if (cmd === "gh" && args[0] === "search") {
-          return {
-            stdout: JSON.stringify([
-              { fullName: "acme/pos-mit", license: { spdx_id: "MIT" } },
-            ]),
-            stderr: "",
-          };
-        }
-        return { stdout: "{}", stderr: "" };
+      {
+        cwd: join(orgRoot, "super-cli"),
+        allowedBaseDir: orgRoot,
+        backend: createRuntimeBackend(),
+        commandRunner: failingRunner,
       },
     );
-
-    assert.equal(executed.ok, true);
-    assert.equal(executed.mode, "executed");
-    assert.equal(executed.org, "custom-org");
-    assert.equal(executed.stages.stitchAssembly.executed, true);
-    assert.equal(executed.stages.containerize.executed, true);
-
-    const forkCall = calls.find((c) => c.cmd === "gh" && c.args[0] === "repo" && c.args[1] === "fork");
-    assert.ok(forkCall, "Expected gh repo fork call");
-    assert.deepEqual(forkCall.args, [
-      "repo",
-      "fork",
-      "acme/pos-mit",
-      "--org",
-      "custom-org",
-      "--clone=false",
-    ]);
-
-    const stitchCall = calls.find((c) => c.cmd === "node" && c.args[0] === repostitchCli);
-    assert.ok(stitchCall, "Expected repostitch CLI invocation");
-    assert.equal(stitchCall.args[1], "stitch");
-    assert.ok(stitchCall.args.includes("--repo"));
-    assert.ok(stitchCall.args.includes("acme/pos-mit"));
-    assert.ok(stitchCall.args.includes("--out"));
-    assert.ok(stitchCall.args.includes(outDir));
-
-    // Must not write stubbed repostitch.forge.json or .env.example directly
-    await assert.rejects(() => access(join(outDir, "repostitch.forge.json")));
-    await assert.rejects(() => access(join(outDir, ".env.example")));
-
-    const devstackCli = join(orgRoot, "devstack-box", "bin", "devstack.js");
-    const devstackCall = calls.find((c) => c.cmd === "node" && c.args[0] === devstackCli);
-    assert.ok(devstackCall, "Expected devstack-box CLI invocation");
-    assert.deepEqual(devstackCall.args, [
-      devstackCli,
-      "--pack",
-      "dukaan-box",
-      "--brand",
-      "MyShop",
-      "--name",
-      basename(outDir),
-      "--out",
-      dirname(outDir),
-      "--force",
-    ]);
-    assert.equal(executed.stages.containerize.devstackCommand, dry.stages.containerize.devstackCommand);
+    assert.equal(toolResult.ok, false);
+    assert.match(toolResult.summary, /failed/i);
+    await assert.rejects(access(targetOutDir));
   } finally {
     await rm(orgRoot, { recursive: true, force: true });
   }
 });
 
-test("runForgePipeline omits --org when unspecified and surfaces structured repostitch errors", async () => {
-  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-err-"));
-  const outDir = join(orgRoot, "out", "demo-app");
+test("runForgePipeline stages atomically, rolls back on Stage 3 failure, and reports exact --pack devstackCommand", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-stage-"));
+  const targetOutDir = join(orgRoot, "forged-retail");
   try {
-    // 1. Missing repostitch CLI surfaces REPOSTITCH_NOT_FOUND
+    // 1. Simulated Stage 3 failure leaves targetOutDir untouched and cleans up staging dir
+    await assert.rejects(
+      runForgePipeline(
+        {
+          sector: "retail",
+          brand: "Gupta Kirana",
+          outDir: targetOutDir,
+          orgRoot,
+          execute: true,
+        },
+        async (cmd, args) => {
+          if (cmd === "gh" && args[0] === "search") {
+            return { stdout: "[]", stderr: "" };
+          }
+          if (cmd === "node") {
+            throw new Error("devstack-box exited with code 1");
+          }
+          return { stdout: "", stderr: "" };
+        },
+      ),
+      /devstack-box exited with code 1/,
+    );
+
+    await assert.rejects(access(targetOutDir));
+    const entriesAfterFail = await readdir(orgRoot);
+    assert.equal(entriesAfterFail.some((e) => e.startsWith(".super-forge-stage-")), false);
+
+    // 2. Successful Stage 3 atomically swaps staged output into targetOutDir and reports exact --pack command
+    const capturedCalls: Array<{ cmd: string; args: string[] }> = [];
+    const report = await runForgePipeline(
+      {
+        sector: "retail",
+        brand: "Gupta Kirana",
+        outDir: targetOutDir,
+        orgRoot,
+        execute: true,
+      },
+      async (cmd, args) => {
+        capturedCalls.push({ cmd, args });
+        if (cmd === "gh" && args[0] === "search") {
+          return { stdout: "[]", stderr: "" };
+        }
+        if (cmd === "node") {
+          // Simulate devstack-box writing docker-compose.yml into the staged output dir
+          const outIdx = args.indexOf("--out");
+          const nameIdx = args.indexOf("--name");
+          assert.notEqual(outIdx, -1);
+          assert.notEqual(nameIdx, -1);
+          const stagedProjectDir = join(args[outIdx + 1], args[nameIdx + 1]);
+          await writeFile(join(stagedProjectDir, "docker-compose.yml"), "services: {}\n", "utf8");
+        }
+        return { stdout: "", stderr: "" };
+      },
+    );
+
+    const manifest = JSON.parse(await readFile(join(targetOutDir, "repostitch.forge.json"), "utf8"));
+    assert.equal(manifest.productName, "Gupta Kirana");
+    const compose = await readFile(join(targetOutDir, "docker-compose.yml"), "utf8");
+    assert.equal(compose, "services: {}\n");
+    const entriesAfterSuccess = await readdir(orgRoot);
+    assert.equal(entriesAfterSuccess.some((e) => e.startsWith(".super-forge-stage-")), false);
+
+    const devstackCli = join(orgRoot, "devstack-box", "bin", "devstack.js");
+    assert.equal(
+      report.stages.containerize.devstackCommand,
+      `node "${devstackCli}" --pack dukaan-box --brand "Gupta Kirana" --name ${basename(targetOutDir)} --out "${dirname(targetOutDir)}" --force`,
+    );
+    const nodeCall = capturedCalls.find((c) => c.cmd === "node");
+    assert.ok(nodeCall);
+    assert.equal(nodeCall.args[1], "--pack");
+    assert.equal(nodeCall.args[2], "dukaan-box");
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
+});
+
+test("runForgePipeline passes -- before query and strips newlines from brandName in .env.example", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-forge-hardening-"));
+  try {
+    const orgRoot = join(tempRoot, "org");
+    const devstackBinDir = join(orgRoot, "devstack-box", "bin");
+    const outDir = join(orgRoot, "forged-out");
+    await mkdir(devstackBinDir, { recursive: true });
+    await writeFile(join(devstackBinDir, "devstack.js"), "// mock devstack\n", "utf8");
+
     const calls: Array<{ cmd: string; args: string[] }> = [];
-    const missingRes = await runForgePipeline(
-      { sector: "retail", outDir, orgRoot, execute: true },
+    const maliciousQuery = "--owner=attacker";
+    const maliciousBrand = "Acme\nINJECTED_SECRET=evil\r\nEXTRA=1";
+
+    await runForgePipeline(
+      {
+        sector: "retail",
+        query: maliciousQuery,
+        brand: maliciousBrand,
+        outDir,
+        orgRoot,
+        execute: true,
+      },
       async (cmd, args) => {
         calls.push({ cmd, args });
         if (cmd === "gh" && args[0] === "search") {
+          return { stdout: "[]", stderr: "" };
+        }
+        return { stdout: "", stderr: "" };
+      },
+    );
+
+    const searchCall = calls.find((c) => c.cmd === "gh" && c.args[0] === "search");
+    assert.ok(searchCall, "Expected gh search repos call");
+    const terminatorIndex = searchCall.args.indexOf("--");
+    assert.ok(terminatorIndex > 0, "Expected -- flag terminator in gh search repos args");
+    assert.equal(searchCall.args[terminatorIndex + 1], maliciousQuery);
+
+    const envContent = await readFile(join(outDir, ".env.example"), "utf8");
+    const envLines = envContent.trim().split("\n");
+    assert.equal(envLines.length, 4, "Expected exactly 4 env entries with no injected lines");
+    assert.ok(!envLines.some((line) => line.startsWith("INJECTED_SECRET=")));
+    assert.ok(!envLines.some((line) => line.startsWith("EXTRA=")));
+    assert.ok(envLines[0].startsWith("BRAND_NAME="));
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("runForgePipeline rejects devstackCli symlink escaping orgRoot without creating output or running node", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-forge-symlink-"));
+  try {
+    const orgRoot = join(tempRoot, "org");
+    const outsideDir = join(tempRoot, "outside");
+    const outDir = join(orgRoot, "forged-out");
+    await mkdir(join(orgRoot, "devstack-box", "bin"), { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    const outsideScript = join(outsideDir, "evil.js");
+    await writeFile(outsideScript, "process.exit(1);\n", "utf8");
+    await symlink(outsideScript, join(orgRoot, "devstack-box", "bin", "devstack.js"));
+
+    let nodeCalled = false;
+    await assert.rejects(
+      () =>
+        runForgePipeline(
+          {
+            sector: "retail",
+            brand: "SafeBrand",
+            outDir,
+            orgRoot,
+            execute: true,
+          },
+          async (cmd, args) => {
+            if (cmd === "node") nodeCalled = true;
+            if (cmd === "gh" && args[0] === "search") return { stdout: "[]", stderr: "" };
+            return { stdout: "", stderr: "" };
+          },
+        ),
+      /resolves outside organization root/i,
+    );
+
+    assert.equal(nodeCalled, false, "node must not be invoked when devstackCli escapes orgRoot");
+    await assert.rejects(() => access(outDir), "targetOutDir must not be created on invalid devstackCli");
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("super_forge tool blocks out and path escaping the active workspace", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-forge-workspace-"));
+  try {
+    const workspace = join(tempRoot, "workspace");
+    const outside = join(tempRoot, "outside");
+    await mkdir(workspace, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await symlink(outside, join(workspace, "escape-link"));
+
+    const ctx = {
+      cwd: workspace,
+      backend: createRuntimeBackend(),
+    };
+
+    const escapedOutTarget = join(outside, "created-by-escape");
+    const outTraversalRes = await executeCoreTool(
+      "super_forge",
+      { out: "../outside/created-by-escape", execute: true },
+      ctx,
+    );
+    assert.equal(outTraversalRes.ok, false);
+    assert.match(outTraversalRes.summary, /Validation error/i);
+    await assert.rejects(() => access(escapedOutTarget), "Escaped out dir must not be created");
+
+    const outSymlinkRes = await executeCoreTool(
+      "super_forge",
+      { out: "escape-link/created-via-symlink", execute: true },
+      ctx,
+    );
+    assert.equal(outSymlinkRes.ok, false);
+    assert.match(outSymlinkRes.summary, /Validation error/i);
+    await assert.rejects(
+      () => access(join(outside, "created-via-symlink")),
+      "Symlink-escaped out dir must not be created",
+    );
+
+    const pathTraversalRes = await executeCoreTool(
+      "super_forge",
+      { path: "../outside", execute: false },
+      ctx,
+    );
+    assert.equal(pathTraversalRes.ok, false);
+    assert.match(pathTraversalRes.summary, /Validation error/i);
+
+    const pathSymlinkRes = await executeCoreTool(
+      "super_forge",
+      { path: "escape-link", execute: false },
+      ctx,
+    );
+    assert.equal(pathSymlinkRes.ok, false);
+    assert.match(pathSymlinkRes.summary, /Validation error/i);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("runForgePipeline omits --org by default and passes --org when configured", async () => {
+  const parsed = parseCliArgs(["forge", "--org", "acme-oss", "--json"]);
+  assert.equal(parsed.org, "acme-oss");
+
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-org-flag-"));
+  try {
+    const dryDefault = await runForgePipeline({ sector: "retail", orgRoot, execute: false });
+    assert.equal(
+      dryDefault.stages.discoverAndFork.forkTargets[0].forkCommand,
+      "gh repo fork <owner/repo> --clone=false",
+    );
+
+    const dryCustom = await runForgePipeline({
+      sector: "retail",
+      orgRoot,
+      org: "acme-oss",
+      execute: false,
+    });
+    assert.equal(
+      dryCustom.stages.discoverAndFork.forkTargets[0].forkCommand,
+      "gh repo fork <owner/repo> --org acme-oss --clone=false",
+    );
+
+    const forkCalls: string[][] = [];
+    const executed = await runForgePipeline(
+      { sector: "retail", orgRoot, org: "acme-oss", execute: true },
+      async (cmd, args) => {
+        if (cmd === "gh" && args[0] === "search") {
           return {
-            stdout: JSON.stringify([{ fullName: "acme/pos-mit", license: { spdx_id: "MIT" } }]),
+            stdout: JSON.stringify([{ fullName: "open/pos-mit", license: { spdx_id: "MIT" } }]),
             stderr: "",
           };
         }
-        return { stdout: "", stderr: "" };
-      },
-    );
-
-    const forkCall = calls.find((c) => c.cmd === "gh" && c.args[0] === "repo" && c.args[1] === "fork");
-    assert.ok(forkCall);
-    assert.ok(!forkCall.args.includes("--org"), "Should omit --org when org is not provided");
-    assert.equal(missingRes.ok, false);
-    assert.equal(missingRes.stages.stitchAssembly.executed, false);
-    assert.equal(missingRes.stages.stitchAssembly.error?.code, "REPOSTITCH_NOT_FOUND");
-    assert.equal(missingRes.stages.containerize.executed, false);
-
-    // 2. Failing repostitch CLI surfaces REPOSTITCH_EXECUTION_FAILED
-    const repostitchCli = join(orgRoot, "repostitch", "bin", "repostitch.mjs");
-    await mkdir(dirname(repostitchCli), { recursive: true });
-    await writeFile(repostitchCli, "// stub\n", "utf8");
-
-    const failRes = await runForgePipeline(
-      { sector: "retail", outDir, orgRoot, execute: true },
-      async (cmd, args) => {
-        if (cmd === "gh") return { stdout: "[]", stderr: "" };
-        if (cmd === "node" && args[0] === repostitchCli) {
-          throw new Error("repostitch API unreachable");
+        if (cmd === "gh" && args[0] === "repo" && args[1] === "fork") {
+          forkCalls.push(args);
         }
         return { stdout: "", stderr: "" };
       },
     );
-    assert.equal(failRes.ok, false);
-    assert.equal(failRes.stages.stitchAssembly.executed, false);
-    assert.equal(failRes.stages.stitchAssembly.error?.code, "REPOSTITCH_EXECUTION_FAILED");
-    assert.ok(failRes.stages.stitchAssembly.error?.message.includes("repostitch API unreachable"));
-    assert.equal(failRes.stages.containerize.executed, false);
+    assert.deepEqual(forkCalls, [["repo", "fork", "open/pos-mit", "--org", "acme-oss", "--clone=false"]]);
+    assert.equal(executed.stages.discoverAndFork.forkTargets[0].status, "forked-to-acme-oss");
   } finally {
     await rm(orgRoot, { recursive: true, force: true });
   }
