@@ -452,15 +452,34 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
 
       const orgRoot = hasExplicitPath ? candidateOrg : trustedOrgRoot;
 
-      const forgeReport = await runForgePipeline({
-        sector: typeof args.sector === "string" ? args.sector : undefined,
-        query: typeof args.query === "string" ? args.query : undefined,
-        brand: typeof args.brand === "string" ? args.brand : undefined,
-        outDir,
-        orgRoot,
-        trustedRoot: trustedOrgRoot,
-        execute: Boolean(args.execute),
-      });
+      const requestedExecute = Boolean(args.execute);
+
+      let forgeReport: Awaited<ReturnType<typeof runForgePipeline>>;
+      try {
+        forgeReport = await runForgePipeline(
+          {
+            sector: typeof args.sector === "string" ? args.sector : undefined,
+            query: typeof args.query === "string" ? args.query : undefined,
+            brand: typeof args.brand === "string" ? args.brand : undefined,
+            outDir,
+            orgRoot,
+            trustedRoot: trustedOrgRoot,
+            execute: requestedExecute,
+          },
+          ctx.commandRunner,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Forge [failed] (${typeof args.sector === "string" ? args.sector : "retail"}) -> ${message}`,
+          data: {
+            mode: requestedExecute ? "executed" : "dry-run",
+            sector: typeof args.sector === "string" ? args.sector : "retail",
+            error: message,
+          },
+        };
+      }
 
       const defaultVerifyTarget = activeIsRepo
         ? activeRepoRoot
@@ -480,8 +499,19 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
 
       const verify = await executeCoreTool("super_verify", verifyArgs, ctx);
 
+      const discoverOk = forgeReport.stages.discoverAndFork.forkTargets.every(
+        (target) =>
+          !target.status.startsWith("skipped:") && !target.status.startsWith("failed"),
+      );
+      const containerizeOk =
+        !requestedExecute ||
+        !outDir ||
+        (forgeReport.stages.containerize.executed &&
+          Boolean(forgeReport.stages.stitchAssembly.writtenManifest));
+      const overallOk = discoverOk && containerizeOk && verify.ok;
+
       return {
-        ok: verify.ok,
+        ok: overallOk,
         summary: `Forge [${forgeReport.mode}] (${forgeReport.sector.id}) -> ${verify.summary}`,
         data: {
           ...forgeReport,
