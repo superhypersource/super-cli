@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -75,6 +75,189 @@ test("runCli scan flags synthetic secret and redacts output", async () => {
   }
 });
 
+test("runCli catches tool errors cleanly without uncaught exceptions", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const { out, err, io } = createTestIo(repoRoot);
+  const code = await runCli(["scan", "--path", "/nonexistent-super-cli-dir-xyz"], io);
+
+  assert.equal(code, 1);
+  assert.equal(out.length, 0);
+  assert.ok(err.some((line) => line.startsWith("Error:")));
+
+  const jsonRun = createTestIo(repoRoot);
+  const jsonCode = await runCli(
+    ["scan", "--path", "/nonexistent-super-cli-dir-xyz", "--json"],
+    jsonRun.io,
+  );
+  assert.equal(jsonCode, 1);
+  const payload = JSON.parse(jsonRun.out.join("\n")) as { ok: boolean; error: string };
+  assert.equal(payload.ok, false);
+  assert.ok(payload.error.length > 0);
+});
+
+test("scanSecrets passes on clean files with no findings", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-clean-"));
+  try {
+    await writeFile(join(tempDir, "a.ts"), "export const a = 1;\nexport const b = 2;\n", "utf8");
+    await writeFile(join(tempDir, "b.md"), "# Clean docs\nNothing sensitive here.\n", "utf8");
+
+    const backend = createRuntimeBackend();
+    const report = await backend.scanSecrets(tempDir);
+    assert.equal(report.targetDir, tempDir);
+    assert.equal(report.backend, backend.id);
+    assert.equal(report.filesScanned, 2);
+    assert.equal(report.passed, true);
+    assert.deepEqual(report.findings, []);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("scanSecrets detects all six SECRET_RULES patterns with redacted previews", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-rules-"));
+  try {
+    const cases = [
+      {
+        file: "01-github.txt",
+        rule: "github-token",
+        token: ["ghp", "ExampleSecretTokenValue123456"].join("_"),
+        contentLine: (token: string) => `value=${token}`,
+      },
+      {
+        file: "02-aws.txt",
+        rule: "aws-access-key",
+        token: ["AKIA", "1234567890ABCDEF"].join(""),
+        contentLine: (token: string) => `value=${token}`,
+      },
+      {
+        file: "03-stripe.txt",
+        rule: "stripe-live-key",
+        token: ["sk_live_", "9988776655AaBbCcDdEeFfGg"].join(""),
+        contentLine: (token: string) => `value=${token}`,
+      },
+      {
+        file: "04-google.txt",
+        rule: "google-api-key",
+        token: ["AIza", "SyAbCdEfGhIjKlMnOpQrStUvWxYz0123456"].join(""),
+        contentLine: (token: string) => `value=${token}`,
+      },
+      {
+        file: "05-key.txt",
+        rule: "private-key-header",
+        token: ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" "),
+        contentLine: (token: string) => `value=${token}`,
+      },
+      {
+        file: "06-entropy.txt",
+        rule: "high-entropy-credential",
+        token: ["k9LmN2pQrS", "5tUvW8xYzA", "3bCdEfGhIj"].join(""),
+        contentLine: (token: string) => `AUTH_TOKEN="${token}"`,
+      },
+    ];
+
+    for (const item of cases) {
+      await writeFile(join(tempDir, item.file), `line1\n${item.contentLine(item.token)}\nline3\n`, "utf8");
+    }
+
+    const report = await createRuntimeBackend().scanSecrets(tempDir);
+    assert.equal(report.passed, false);
+    assert.equal(report.filesScanned, cases.length);
+    assert.equal(report.findings.length, cases.length);
+
+    for (const item of cases) {
+      const finding = report.findings.find((f) => f.file === item.file);
+      assert.ok(finding, `Expected finding for ${item.file}`);
+      assert.equal(finding.rule, item.rule);
+      assert.equal(finding.line, 2);
+      assert.equal(finding.preview, `${item.token.slice(0, 4)}****${item.token.slice(-4)}`);
+      assert.ok(!finding.preview.includes(item.token));
+    }
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("scanSecrets preserves 1-based line numbers for LF and CRLF files", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-eol-"));
+  try {
+    const awsKey = ["AKIA", "0000111122223333"].join("");
+    await writeFile(join(tempDir, "lf.txt"), ["one", "two", `key=${awsKey}`, "four"].join("\n"), "utf8");
+    await writeFile(
+      join(tempDir, "crlf.txt"),
+      ["one", "two", "three", `key=${awsKey}`, "five"].join("\r\n"),
+      "utf8",
+    );
+
+    const report = await createRuntimeBackend().scanSecrets(tempDir);
+    assert.equal(report.passed, false);
+    assert.equal(report.findings.length, 2);
+
+    const lfFinding = report.findings.find((f) => f.file === "lf.txt");
+    const crlfFinding = report.findings.find((f) => f.file === "crlf.txt");
+    assert.equal(lfFinding?.line, 3);
+    assert.equal(lfFinding?.rule, "aws-access-key");
+    assert.equal(crlfFinding?.line, 4);
+    assert.equal(crlfFinding?.rule, "aws-access-key");
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("scanSecrets reports all matches in order for multi-secret files", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-multi-"));
+  try {
+    const ghToken = ["ghp", "MultiSecretTokenValue12345678"].join("_");
+    const awsKey = ["AKIA", "AAAABBBBCCCCDDDD"].join("");
+    const googleKey = ["AIza", "Sy0123456789abcdefghijkLMNOPQRSTuvw"].join("");
+    const content = [
+      "header",
+      `first=${ghToken}`,
+      `combo=${awsKey} ${googleKey}`,
+      "footer",
+    ].join("\n");
+    await writeFile(join(tempDir, "multi.txt"), content, "utf8");
+
+    const report = await createRuntimeBackend().scanSecrets(tempDir);
+    assert.equal(report.passed, false);
+    assert.equal(report.filesScanned, 1);
+    assert.deepEqual(
+      report.findings.map((f) => ({ file: f.file, line: f.line, rule: f.rule })),
+      [
+        { file: "multi.txt", line: 2, rule: "github-token" },
+        { file: "multi.txt", line: 3, rule: "aws-access-key" },
+        { file: "multi.txt", line: 3, rule: "google-api-key" },
+      ],
+    );
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("scanSecrets flags .env files without secret tokens and skips .env.example and binary files", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-env-"));
+  try {
+    const awsKey = ["AKIA", "9999888877776666"].join("");
+    await writeFile(join(tempDir, ".env"), "APP_ENV=development\n", "utf8");
+    await writeFile(join(tempDir, ".env.local"), "", "utf8");
+    await writeFile(join(tempDir, ".env.example"), "APP_ENV=example\n", "utf8");
+    await writeFile(join(tempDir, "binary.dat"), `prefix\u0000${awsKey}\n`, "utf8");
+
+    const report = await createRuntimeBackend().scanSecrets(tempDir);
+    assert.equal(report.passed, false);
+    assert.equal(report.filesScanned, 4);
+
+    const flaggedFiles = report.findings.map((f) => f.file).sort();
+    assert.deepEqual(flaggedFiles, [".env", ".env.local"]);
+    for (const finding of report.findings) {
+      assert.equal(finding.rule, "dotenv-file");
+      assert.equal(finding.line, 1);
+      assert.equal(finding.preview, ".env file present");
+    }
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("invoking src/cli.ts via symlink with --help prints all core commands and exits 0", async () => {
   const tempDir = await mkdtemp(join(tmpdir(), "super-cli-symlink-"));
   try {
@@ -98,4 +281,160 @@ test("invoking src/cli.ts via symlink with --help prints all core commands and e
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
+});
+
+test("runCli doctor default terminal output prints itemized checks and remediation hints on failure", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-doctor-fail-"));
+  try {
+    await writeFile(join(tempDir, "LICENSE"), "MIT\n", "utf8");
+
+    const { out, err, io } = createTestIo(tempDir);
+    const code = await runCli(["doctor"], io);
+    const output = out.join("\n");
+
+    assert.equal(code, 1);
+    assert.equal(err.length, 0);
+    assert.match(output, /Doctor: 1\/4 Manifesto checks passed/);
+    assert.match(output, /\[PASS\] LICENSE \(present\)/);
+    assert.match(output, /\[FAIL\] AGENTS\.md \(missing\)/);
+    assert.match(output, /\[FAIL\] \.gitignore \(missing\)/);
+    assert.match(output, /\[FAIL\] design \(missing\)/);
+    assert.match(output, /Fix: .*AGENTS\.md/);
+    assert.match(output, /Fix: .*\.gitignore/);
+    assert.match(output, /Fix: .*design\//);
+    assert.doesNotMatch(output, /Fix: .*LICENSE/);
+
+    const jsonRun = createTestIo(tempDir);
+    const jsonCode = await runCli(["doctor", "--json"], jsonRun.io);
+    assert.equal(jsonCode, 1);
+    const payload = JSON.parse(jsonRun.out.join("\n"));
+    const licenseCheck = payload.data.checks.find((c: { name: string }) => c.name === "LICENSE");
+    const agentsCheck = payload.data.checks.find((c: { name: string }) => c.name === "AGENTS.md");
+    assert.equal(licenseCheck.remediation, undefined);
+    assert.equal(typeof agentsCheck.remediation, "string");
+    assert.ok(agentsCheck.remediation.length > 0);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runCli doctor default terminal output omits remediation hints when healthy", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const { out, err, io } = createTestIo(repoRoot);
+  const code = await runCli(["doctor"], io);
+  const output = out.join("\n");
+
+  assert.equal(code, 0);
+  assert.equal(err.length, 0);
+  assert.match(output, /Doctor: 4\/4 Manifesto checks passed/);
+  assert.match(output, /\[PASS\] AGENTS\.md \(present\)/);
+  assert.match(output, /\[PASS\] LICENSE \(present\)/);
+  assert.match(output, /\[PASS\] \.gitignore \(present\)/);
+  assert.match(output, /\[PASS\] design \(present\)/);
+  assert.doesNotMatch(output, /\[FAIL\]/);
+  assert.doesNotMatch(output, /Fix:/);
+});
+
+test("runCli scan default terminal output prints redacted findings on failure and stays clean on pass", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-human-"));
+  try {
+    await writeFile(join(tempDir, "clean.txt"), "hello world\n", "utf8");
+    const cleanRun = createTestIo(tempDir);
+    const cleanCode = await runCli(["scan"], cleanRun.io);
+    const cleanOutput = cleanRun.out.join("\n");
+
+    assert.equal(cleanCode, 0);
+    assert.match(cleanOutput, /Secret scan passed/);
+    assert.doesNotMatch(cleanOutput, /\[FINDING\]/);
+    assert.doesNotMatch(cleanOutput, /Fix:/);
+
+    const synthetic = ["ghp", "ExampleSecretTokenValue123456"].join("_");
+    await writeFile(join(tempDir, "sample.txt"), `TOKEN=${synthetic}\n`, "utf8");
+
+    const failRun = createTestIo(tempDir);
+    const failCode = await runCli(["scan"], failRun.io);
+    const failOutput = failRun.out.join("\n");
+
+    assert.equal(failCode, 1);
+    assert.match(failOutput, /Secret scan flagged 1 finding\(s\)/);
+    assert.match(failOutput, /\[FINDING\] sample\.txt:1 \[github-token\] ghp_\*\*\*\*3456/);
+    assert.match(failOutput, /Fix:/);
+    assert.ok(!failOutput.includes(synthetic));
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runCli mesh default terminal output prints node readiness and nextActions when present", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-mesh-human-"));
+  try {
+    const cliDir = join(orgRoot, "super-cli");
+    await mkdir(join(cliDir, "src", "mcp"), { recursive: true });
+    await mkdir(join(cliDir, "design"), { recursive: true });
+    await writeFile(join(cliDir, "src", "mcp", "server.ts"), "// mcp\n", "utf8");
+    await writeFile(join(cliDir, "AGENTS.md"), "# agents\n", "utf8");
+    await writeFile(join(cliDir, "LICENSE"), "MIT\n", "utf8");
+    await writeFile(join(cliDir, ".gitignore"), "node_modules/\n", "utf8");
+
+    const incompleteDir = join(orgRoot, "hypergit");
+    await mkdir(incompleteDir, { recursive: true });
+
+    const { out, io } = createTestIo(orgRoot);
+    const code = await runCli(["mesh"], io);
+    const output = out.join("\n");
+
+    assert.equal(code, 1);
+    assert.match(output, /Neural Mesh \[multi-node\]/);
+    assert.match(output, /\[READY\] super-cli — MCP: ready, Manifesto: ready/);
+    assert.match(output, /\[WARN\] hypergit — MCP: missing, Manifesto: incomplete/);
+    assert.match(output, /Next actions:/);
+    assert.match(output, /- hypergit: add MCP\/bridge entry \+ add missing AGENTS\.md\/LICENSE\/\.gitignore\/design/);
+
+    const cleanStandalone = createTestIo(cliDir);
+    const standaloneCode = await runCli(["mesh", "--path", cliDir], cleanStandalone.io);
+    const standaloneOutput = cleanStandalone.out.join("\n");
+
+    assert.equal(standaloneCode, 0);
+    assert.match(standaloneOutput, /\[READY\] super-cli — MCP: ready, Manifesto: ready/);
+    assert.doesNotMatch(standaloneOutput, /Next actions:/);
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
+});
+
+test("runCli verify default terminal output renders doctor, secret scan, and mesh sections", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-verify-human-"));
+  try {
+    const synthetic = ["ghp", "VerifySecretTokenValue987654"].join("_");
+    await writeFile(join(tempDir, "AGENTS.md"), "# agents\n", "utf8");
+    await writeFile(join(tempDir, "leak.txt"), `SECRET=${synthetic}\n`, "utf8");
+
+    const { out, io } = createTestIo(tempDir);
+    const code = await runCli(["verify"], io);
+    const output = out.join("\n");
+
+    assert.equal(code, 1);
+    assert.match(output, /Verify FAILED:/);
+    assert.match(output, /^Doctor:$/m);
+    assert.match(output, /\[PASS\] AGENTS\.md \(present\)/);
+    assert.match(output, /\[FAIL\] LICENSE \(missing\)/);
+    assert.match(output, /^Secret Scan:$/m);
+    assert.match(output, /\[FINDING\] leak\.txt:1 \[github-token\] ghp_\*\*\*\*7654/);
+    assert.ok(!output.includes(synthetic));
+    assert.match(output, /^Neural Mesh:$/m);
+    assert.match(output, /Next actions:/);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runCli status default terminal output preserves single-line summary", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const { out, io } = createTestIo(repoRoot);
+  const code = await runCli(["status"], io);
+
+  assert.equal(code, 0);
+  assert.equal(out.length, 1);
+  assert.match(out[0], /^super-cli v/);
+  assert.ok(!out[0].includes("\n"));
 });

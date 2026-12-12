@@ -44,6 +44,7 @@ export interface DoctorCheck {
   name: string;
   ok: boolean;
   detail: string;
+  remediation?: string;
 }
 
 export interface DoctorReport {
@@ -51,6 +52,127 @@ export interface DoctorReport {
   backend: RuntimeBackendId;
   checks: DoctorCheck[];
   healthy: boolean;
+}
+
+export interface MeshProbeResult {
+  attempted: boolean;
+  ok: boolean;
+  protocolVersion?: string;
+  capabilities?: Record<string, unknown>;
+  tools?: string[];
+  serverInfo?: Record<string, unknown>;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface MeshNodeReport {
+  name: string;
+  path: string;
+  role: string;
+  powers: string[];
+  mcpReady: boolean;
+  mcpEntryPresent?: boolean;
+  mcpEntryPath?: string | null;
+  mcpProbe?: MeshProbeResult;
+  manifestoReady: boolean;
+  checks: {
+    agents: boolean;
+    license: boolean;
+    gitignore: boolean;
+    design: boolean;
+  };
+}
+
+export interface MeshReport {
+  orgRoot: string;
+  mode: "standalone" | "multi-node";
+  strict: boolean;
+  probed?: boolean;
+  nodeCount: number;
+  mcpReadyCount: number;
+  manifestoReadyCount: number;
+  nodes: MeshNodeReport[];
+  nextActions: string[];
+}
+
+export interface MeshEnvelope {
+  traceId: string;
+  parentSpanId?: string;
+  hopCount: number;
+  maxHops: number;
+  depth: number;
+  maxDepth: number;
+  deadlineMs: number;
+  visitedEdges: string[];
+}
+
+export interface MeshBudgets {
+  maxHops?: number;
+  maxDepth?: number;
+  timeoutMs?: number;
+}
+
+export interface MeshOrchestrationStep {
+  node: string;
+  tool: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface MeshProgressEvent {
+  progressToken: string | number;
+  progress: number;
+  total?: number;
+  message?: string;
+}
+
+export interface MeshTraceSpan {
+  spanId: string;
+  parentSpanId?: string;
+  node: string;
+  tool: string;
+  edge: string;
+  hopIndex: number;
+  depth: number;
+  status: "ok" | "error" | "cancelled" | "blocked";
+  startedAt: string;
+  durationMs: number;
+  progressEvents: MeshProgressEvent[];
+  result?: unknown;
+  error?: string;
+}
+
+export type MeshBudgetErrorCode =
+  | "INVALID_BUDGET"
+  | "MAX_HOPS_EXCEEDED"
+  | "MAX_DEPTH_EXCEEDED"
+  | "DEADLINE_EXCEEDED"
+  | "CYCLE_DETECTED"
+  | "CANCELLED"
+  | "NODE_UNAVAILABLE"
+  | "TOOL_EXECUTION_FAILED";
+
+export interface MeshOrchestrationResult {
+  ok: boolean;
+  traceId: string;
+  budgets: {
+    maxHops: number;
+    maxDepth: number;
+    timeoutMs: number;
+    deadlineMs: number;
+  };
+  hopCount: number;
+  depth: number;
+  visitedEdges: string[];
+  trace: MeshTraceSpan[];
+  budgetCode?: MeshBudgetErrorCode;
+  error?: string;
+}
+
+export interface VerifyReport {
+  targetDir: string;
+  doctor: DoctorReport;
+  secretScan: SecretScanReport;
+  mesh: MeshReport;
 }
 
 export interface RuntimeBackend {
@@ -61,14 +183,36 @@ export interface RuntimeBackend {
 
 export interface ToolJsonSchema {
   type: "object";
-  properties: Record<string, { type: string; description: string }>;
+  properties: Record<string, Record<string, unknown>>;
   required?: string[];
   additionalProperties?: boolean;
+}
+
+export interface McpProgressUpdate {
+  progress: number;
+  total?: number;
+  message?: string;
+}
+
+export interface McpLogEntry {
+  level: "debug" | "info" | "notice" | "warning" | "error";
+  logger?: string;
+  data: unknown;
 }
 
 export interface ToolContext {
   cwd: string;
   backend: RuntimeBackend;
+  signal?: AbortSignal;
+  emitProgress?: (update: McpProgressUpdate) => void;
+  emitLog?: (entry: McpLogEntry) => void;
+  mesh?: MeshEnvelope;
+  allowedBaseDir?: string;
+  commandRunner?: (
+    cmd: string,
+    args: string[],
+    cwd?: string,
+  ) => Promise<{ stdout: string; stderr: string }>;
 }
 
 export interface ToolExecutionResult {

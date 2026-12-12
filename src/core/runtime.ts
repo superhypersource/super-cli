@@ -91,6 +91,11 @@ export function shannonEntropy(input: string): number {
   return rounded === 0 ? 0 : rounded;
 }
 
+const COMBINED_SECRET_PATTERN = new RegExp(
+  SECRET_RULES.map((rule) => `(?:${rule.pattern.source})`).join("|"),
+  "i",
+);
+
 function redactMatch(match: string): string {
   if (match.length <= 8) return "****";
   return `${match.slice(0, 4)}****${match.slice(-4)}`;
@@ -234,6 +239,18 @@ function createPhase1TsBackend(): RuntimeBackend {
 
         const content = await readFile(filePath, "utf8").catch(() => null);
         if (content === null || content.includes("\u0000")) continue;
+        if (!COMBINED_SECRET_PATTERN.test(content)) {
+          let lineCount = 1;
+          for (
+            let idx = content.indexOf("\n");
+            idx !== -1;
+            idx = content.indexOf("\n", idx + 1)
+          ) {
+            lineCount += 1;
+          }
+          scannedLines += lineCount;
+          continue;
+        }
 
         const lines = content.split(/\r?\n/);
         for (let i = 0; i < lines.length; i += 1) {
