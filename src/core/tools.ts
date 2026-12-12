@@ -23,7 +23,7 @@ const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: strin
   repostitch: {
     role: "Creation & UI Cortex (Multi-Repo Canvas, WebContainers & Possibility Engine)",
     powers: ["devstack-box", "hypergit"],
-    mcpEntry: ["bin/repostitch.mjs", "src/services/containerBundler.ts"],
+    mcpEntry: ["server/mcp.mjs"],
   },
   "devstack-box": {
     role: "Deployment & Container Hands (Idea Planner, Business Packs & Docker Studio)",

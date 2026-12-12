@@ -211,3 +211,68 @@ test("MCP resources/read returns super://runtime", async () => {
   assert.equal(result.contents[0].uri, "super://runtime");
   assert.equal(JSON.parse(result.contents[0].text).backend, "phase1-ts");
 });
+
+test("super_mesh verifies repostitch MCP readiness using server/mcp.mjs only", async () => {
+  const legacyOrgDir = await mkdtemp(join(tmpdir(), "super-cli-repostitch-legacy-"));
+  const readyOrgDir = await mkdtemp(join(tmpdir(), "super-cli-repostitch-ready-"));
+  try {
+    // Legacy repostitch fixture with only non-MCP files must NOT be reported as mcpReady.
+    await seedRepoFixture(join(legacyOrgDir, "super-cli"), { mcpEntry: "src/mcp/server.ts" });
+    await seedRepoFixture(join(legacyOrgDir, "repostitch"), { mcpEntry: "bin/repostitch.mjs" });
+    await mkdir(join(legacyOrgDir, "repostitch", "src", "services"), { recursive: true });
+    await writeFile(
+      join(legacyOrgDir, "repostitch", "src", "services", "containerBundler.ts"),
+      "export {};\n",
+      "utf8",
+    );
+
+    const legacyRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: { name: "super_mesh", arguments: { path: legacyOrgDir } },
+      },
+      makeContext(legacyOrgDir),
+    );
+    assert.ok(legacyRes && legacyRes.result);
+    const legacyParsed = JSON.parse(
+      (legacyRes.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as {
+      ok: boolean;
+      data: { nodes: Array<{ name: string; mcpReady: boolean }> };
+    };
+    const legacyRepoStitch = legacyParsed.data.nodes.find((n) => n.name === "repostitch");
+    assert.equal(legacyRepoStitch?.mcpReady, false);
+    assert.equal(legacyParsed.ok, false);
+
+    // Updated repostitch fixture with server/mcp.mjs must be reported as mcpReady.
+    await seedRepoFixture(join(readyOrgDir, "super-cli"), { mcpEntry: "src/mcp/server.ts" });
+    await seedRepoFixture(join(readyOrgDir, "repostitch"), { mcpEntry: "server/mcp.mjs" });
+
+    const readyRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: { name: "super_mesh", arguments: { path: readyOrgDir } },
+      },
+      makeContext(readyOrgDir),
+    );
+    assert.ok(readyRes && readyRes.result);
+    const readyParsed = JSON.parse(
+      (readyRes.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as {
+      ok: boolean;
+      data: { nodes: Array<{ name: string; mcpReady: boolean }> };
+    };
+    const readyRepoStitch = readyParsed.data.nodes.find((n) => n.name === "repostitch");
+    assert.equal(readyRepoStitch?.mcpReady, true);
+    assert.equal(readyParsed.ok, true);
+  } finally {
+    await Promise.all([
+      rm(legacyOrgDir, { recursive: true, force: true }),
+      rm(readyOrgDir, { recursive: true, force: true }),
+    ]);
+  }
+});
