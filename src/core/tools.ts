@@ -2,6 +2,7 @@ import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
 import { assertPathWithinBase } from "./paths.ts";
+import { runVerificationGates } from "./verify.ts";
 import { probeMeshNode, runMeshWorkflow } from "../mcp/orchestrator.ts";
 import type {
   CoreToolDefinition,
@@ -13,31 +14,40 @@ import type {
   ToolExecutionResult,
 } from "../types.ts";
 
-const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: string[] }> = {
+const ROLE_MAP: Record<
+  string,
+  { kind: "mcp-server" | "docs"; role: string; powers: string[]; mcpEntry: string[]; docEntry?: string[] }
+> = {
   "super-cli": {
+    kind: "mcp-server",
     role: "Central Nervous System (Diagnostics, Doctor & Mesh Router)",
     powers: ["repostitch", "hypergit", "devstack-box"],
     mcpEntry: ["src/mcp/server.ts"],
   },
   hypergit: {
+    kind: "mcp-server",
     role: "Memory & Safety Cortex (Git DAG, Diff, PR Review & Secret Gates)",
     powers: ["super-cli", "repostitch", "devstack-box"],
     mcpEntry: ["dist-cli/mcp/server.js", "mcp/server.ts"],
   },
   repostitch: {
+    kind: "mcp-server",
     role: "Creation & UI Cortex (Multi-Repo Canvas, WebContainers & Possibility Engine)",
     powers: ["devstack-box", "hypergit"],
     mcpEntry: ["bin/repostitch-mcp.mjs"],
   },
   "devstack-box": {
+    kind: "mcp-server",
     role: "Deployment & Container Hands (Idea Planner, Business Packs & Docker Studio)",
     powers: ["repostitch", "super-cli"],
     mcpEntry: ["src/mcp.js"],
   },
   ".github": {
+    kind: "docs",
     role: "Org Constitution (Manifesto, Shared Identity & Open-Design Standards)",
     powers: ["super-cli", "hypergit", "repostitch", "devstack-box"],
     mcpEntry: [],
+    docEntry: ["MANIFESTO.md"],
   },
 };
 
@@ -113,23 +123,28 @@ async function inspectMeshNode(
   options: { probe?: boolean; probeTimeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<MeshNodeReport> {
   const meta = ROLE_MAP[name] ?? {
+    kind: "mcp-server" as const,
     role: "Ecosystem Module",
     powers: [],
     mcpEntry: [...DEFAULT_MCP_ENTRIES],
   };
-  const [hasAgents, hasLicense, hasGitignore, hasDesign, mcpEntryPath] = await Promise.all([
+  const [hasAgents, hasLicense, hasGitignore, hasDesign, mcpEntryPath, docsChecks] = await Promise.all([
     pathExists(resolve(dir, "AGENTS.md")),
     pathExists(resolve(dir, "LICENSE")),
     pathExists(resolve(dir, ".gitignore")),
     pathExists(resolve(dir, "design")),
-    findMcpEntryPath(dir, name),
+    meta.kind === "docs" ? Promise.resolve(null) : findMcpEntryPath(dir, name),
+    meta.docEntry
+      ? Promise.all(meta.docEntry.map((relPath) => pathExists(resolve(dir, relPath))))
+      : Promise.resolve([]),
   ]);
 
-  const mcpEntryPresent = mcpEntryPath !== null;
+  const mcpEntryPresent = meta.kind === "mcp-server" && mcpEntryPath !== null;
+  const docsReady = meta.kind === "docs" ? docsChecks.some(Boolean) : undefined;
   let mcpProbe = undefined;
   let mcpReady = mcpEntryPresent;
 
-  if (options.probe) {
+  if (options.probe && meta.kind === "mcp-server") {
     if (!mcpEntryPresent) {
       mcpProbe = {
         attempted: false,
@@ -149,9 +164,11 @@ async function inspectMeshNode(
   return {
     name,
     path: dir,
+    kind: meta.kind,
     role: meta.role,
     powers: meta.powers,
     mcpReady,
+    ...(docsReady !== undefined ? { docsReady } : {}),
     mcpEntryPresent,
     mcpEntryPath,
     ...(mcpProbe ? { mcpProbe } : {}),
@@ -362,10 +379,11 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       const strictMultiNode = Boolean(args.strict) || mode === "multi-node";
       const ok = strictMultiNode ? nodes.length > 0 && mcpNodes >= 2 : nodes.length > 0 && mcpNodes >= 1;
       const nextActions = nodes
-        .filter((n) => !n.manifestoReady || !n.mcpReady)
-        .map((n) =>
-          `${n.name}: ${!n.mcpReady ? "add MCP/bridge entry" : ""}${!n.mcpReady && !n.manifestoReady ? " + " : ""}${!n.manifestoReady ? "add missing AGENTS.md/LICENSE/.gitignore/design" : ""}`
-        );
+        .filter((n) => !n.manifestoReady || (n.kind !== "docs" && !n.mcpReady))
+        .map((n) => {
+          const needsMcp = n.kind !== "docs" && !n.mcpReady;
+          return `${n.name}: ${needsMcp ? "add MCP/bridge entry" : ""}${needsMcp && !n.manifestoReady ? " + " : ""}${!n.manifestoReady ? "add missing AGENTS.md/LICENSE/.gitignore/design" : ""}`;
+        });
 
       return {
         ok,
@@ -499,7 +517,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_verify",
     cliCommand: "verify",
     description:
-      "Run super_doctor, super_secret_scan, and super_mesh together on a target repo or forged product.",
+      "Run super_doctor, super_secret_scan, super_mesh, and repository verification gates (typecheck/test/build/cargo test) together on a target repo or forged product.",
     inputSchema: {
       type: "object",
       properties: {
@@ -516,21 +534,32 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const [doctor, secretScan, mesh] = await Promise.all([
+      const meshArgs = args.orgRoot
+        ? { path: args.orgRoot }
+        : args.path
+          ? { path: targetDir }
+          : {};
+      const [doctor, secretScan, mesh, gatesReport] = await Promise.all([
         executeCoreTool("super_doctor", { path: targetDir }, ctx),
         executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
-        executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
+        executeCoreTool("super_mesh", meshArgs, ctx),
+        runVerificationGates(targetDir),
       ]);
 
-      const allPassed = doctor.ok && secretScan.ok && mesh.ok;
+      const allPassed = doctor.ok && secretScan.ok && mesh.ok && gatesReport.passed;
+      const gatesSummary =
+        gatesReport.total === 0
+          ? "Gates: 0 detected"
+          : `Gates: ${gatesReport.passedCount}/${gatesReport.total} passed${gatesReport.skippedCount > 0 ? ` (${gatesReport.skippedCount} skipped)` : ""}`;
       return {
         ok: allPassed,
-        summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: ${doctor.summary} | ${secretScan.summary} | ${mesh.summary}`,
+        summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: ${doctor.summary} | ${secretScan.summary} | ${mesh.summary} | ${gatesSummary}`,
         data: {
           targetDir,
           doctor: doctor.data,
           secretScan: secretScan.data,
           mesh: mesh.data,
+          gates: gatesReport,
         },
       };
     },
@@ -563,6 +592,10 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         path: {
           type: "string",
           description: "Optional super-oss organization root directory.",
+        },
+        org: {
+          type: "string",
+          description: "Optional GitHub organization target for gh repo fork (omitted when not provided).",
         },
         execute: {
           type: "boolean",
@@ -625,6 +658,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             brand: typeof args.brand === "string" ? args.brand : undefined,
             outDir: validatedOutDir,
             orgRoot,
+            org: typeof args.org === "string" ? args.org : undefined,
             execute: requestedExecute,
           },
           ctx.commandRunner,

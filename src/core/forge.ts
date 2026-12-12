@@ -89,6 +89,7 @@ export interface ForgeInput {
   brand?: string;
   outDir?: string;
   orgRoot: string;
+  org?: string;
   execute?: boolean;
 }
 
@@ -175,6 +176,7 @@ export async function runForgePipeline(
   ];
   const searchCommand = `gh ${searchArgs.join(" ")}`;
 
+  const targetOrg = input.org?.trim() || undefined;
   const forkTargets: Array<{ repo: string; forkCommand: string; status: string }> = [];
 
   if (execute) {
@@ -182,18 +184,27 @@ export async function runForgePipeline(
     const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
     const safeRepos = filterPermissiveRepos(rawList).slice(0, 2);
     for (const candidate of safeRepos) {
-      const forkArgs = ["repo", "fork", candidate.fullName, "--org", "superhypersource", "--clone=false"];
+      const forkArgs = [
+        "repo",
+        "fork",
+        candidate.fullName,
+        ...(targetOrg ? ["--org", targetOrg] : []),
+        "--clone=false",
+      ];
       await runner("gh", forkArgs, input.orgRoot);
       forkTargets.push({
         repo: candidate.fullName,
         forkCommand: `gh ${forkArgs.join(" ")}`,
-        status: "forked-to-superhypersource",
+        status: targetOrg ? `forked-to-${targetOrg}` : "forked",
       });
     }
   } else {
+    const dryForkCommand = targetOrg
+      ? `gh repo fork <owner/repo> --org ${targetOrg} --clone=false`
+      : "gh repo fork <owner/repo> --clone=false";
     forkTargets.push({
       repo: "<discovered-mit-or-apache-repo>",
-      forkCommand: "gh repo fork <owner/repo> --org superhypersource --clone=false",
+      forkCommand: dryForkCommand,
       status: "planned (pass --execute to run gh search + fork)",
     });
   }

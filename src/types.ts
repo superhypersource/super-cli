@@ -1,6 +1,7 @@
 /**
  * Shared types across the CLI, MCP server, and runtime backend seam.
  */
+import type { VerificationGatesReport } from "./core/verify.ts";
 
 export type RuntimeBackendId = "phase1-ts" | "phase2-rust";
 
@@ -57,9 +58,11 @@ export interface MeshProbeResult {
 export interface MeshNodeReport {
   name: string;
   path: string;
+  kind?: "mcp-server" | "docs";
   role: string;
   powers: string[];
   mcpReady: boolean;
+  docsReady?: boolean;
   mcpEntryPresent?: boolean;
   mcpEntryPath?: string | null;
   mcpProbe?: MeshProbeResult;
@@ -162,6 +165,7 @@ export interface VerifyReport {
   doctor: DoctorReport;
   secretScan: SecretScanReport;
   mesh: MeshReport;
+  gates?: VerificationGatesReport;
 }
 
 export interface RuntimeBackend {

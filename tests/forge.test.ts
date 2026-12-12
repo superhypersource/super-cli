@@ -439,3 +439,49 @@ test("super_forge tool blocks out and path escaping the active workspace", async
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("runForgePipeline omits --org by default and passes --org when configured", async () => {
+  const parsed = parseCliArgs(["forge", "--org", "acme-oss", "--json"]);
+  assert.equal(parsed.org, "acme-oss");
+
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-org-flag-"));
+  try {
+    const dryDefault = await runForgePipeline({ sector: "retail", orgRoot, execute: false });
+    assert.equal(
+      dryDefault.stages.discoverAndFork.forkTargets[0].forkCommand,
+      "gh repo fork <owner/repo> --clone=false",
+    );
+
+    const dryCustom = await runForgePipeline({
+      sector: "retail",
+      orgRoot,
+      org: "acme-oss",
+      execute: false,
+    });
+    assert.equal(
+      dryCustom.stages.discoverAndFork.forkTargets[0].forkCommand,
+      "gh repo fork <owner/repo> --org acme-oss --clone=false",
+    );
+
+    const forkCalls: string[][] = [];
+    const executed = await runForgePipeline(
+      { sector: "retail", orgRoot, org: "acme-oss", execute: true },
+      async (cmd, args) => {
+        if (cmd === "gh" && args[0] === "search") {
+          return {
+            stdout: JSON.stringify([{ fullName: "open/pos-mit", license: { spdx_id: "MIT" } }]),
+            stderr: "",
+          };
+        }
+        if (cmd === "gh" && args[0] === "repo" && args[1] === "fork") {
+          forkCalls.push(args);
+        }
+        return { stdout: "", stderr: "" };
+      },
+    );
+    assert.deepEqual(forkCalls, [["repo", "fork", "open/pos-mit", "--org", "acme-oss", "--clone=false"]]);
+    assert.equal(executed.stages.discoverAndFork.forkTargets[0].status, "forked-to-acme-oss");
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
+});
