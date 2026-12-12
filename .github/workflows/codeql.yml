@@ -1,0 +1,22 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '35 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: superhypersource/.github/.github/workflows/reusable-codeql-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
+    with:
+      languages: '["javascript-typescript"]'

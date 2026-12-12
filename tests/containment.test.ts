@@ -11,7 +11,7 @@ import {
 } from "../src/core/tools.ts";
 import { handleMcpMessage } from "../src/mcp/server.ts";
 import type { ToolContext } from "../src/types.ts";
-import { createUiServer } from "../src/ui/server.ts";
+import { CSRF_HEADER_NAME, createUiServer } from "../src/ui/server.ts";
 
 async function setupContainmentFixture() {
   const baseDir = await mkdtemp(join(tmpdir(), "super-cli-containment-"));
@@ -166,7 +166,8 @@ test("HTTP POST /api/run and POST /api/mcp reject traversal, sibling prefix, abs
     cwd: fixture.workspaceDir,
     backend: createRuntimeBackend(),
   };
-  const server = createUiServer(ctx);
+  const csrfToken = "test-containment-csrf-token";
+  const server = createUiServer(ctx, { csrfToken });
 
   await new Promise<void>((resolveListen) => {
     server.listen(0, "127.0.0.1", () => resolveListen());
@@ -188,7 +189,10 @@ test("HTTP POST /api/run and POST /api/mcp reject traversal, sibling prefix, abs
       // 1. POST /api/run must return HTTP 400 and never leak outside .env
       const runRes = await fetch(`${baseUrl}/api/run`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          [CSRF_HEADER_NAME]: csrfToken,
+        },
         body: JSON.stringify({
           tool: "super_secret_scan",
           arguments: { path: badPath },
@@ -203,7 +207,10 @@ test("HTTP POST /api/run and POST /api/mcp reject traversal, sibling prefix, abs
       // 2. POST /api/mcp must return JSON-RPC -32602 error
       const mcpRes = await fetch(`${baseUrl}/api/mcp`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          [CSRF_HEADER_NAME]: csrfToken,
+        },
         body: JSON.stringify({
           jsonrpc: "2.0",
           id: 99,
@@ -262,7 +269,10 @@ test("HTTP POST /api/run and POST /api/mcp reject traversal, sibling prefix, abs
     // 4. Legitimate in-workspace subdirectory scan via POST /api/run still succeeds
     const validRes = await fetch(`${baseUrl}/api/run`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
       body: JSON.stringify({
         tool: "super_secret_scan",
         arguments: { path: "packages/app" },

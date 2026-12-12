@@ -84,7 +84,7 @@ export interface RuntimeBackend {
 
 export interface ToolJsonSchema {
   type: "object";
-  properties: Record<string, { type: string; description: string }>;
+  properties: Record<string, { type: string; description: string; enum?: readonly string[] }>;
   required?: string[];
   additionalProperties?: boolean;
 }
@@ -93,6 +93,7 @@ export interface ToolContext {
   cwd: string;
   backend: RuntimeBackend;
   allowParentOrgDiscovery?: boolean;
+  allowedBaseDir?: string;
   commandRunner?: (
     cmd: string,
     args: string[],

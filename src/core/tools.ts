@@ -110,23 +110,33 @@ async function resolveCanonicalPath(targetPath: string, rawLabel: string): Promi
 
 /**
  * Resolves a caller-supplied path and verifies that its canonical realpath
- * remains strictly contained within the canonical workspace root (`rootCwd`).
+ * remains strictly contained within the canonical workspace root (`allowedBaseDir ?? rootCwd`).
  */
 export async function resolveContainedPath(
   rawPath: unknown,
   rootCwd: string,
   paramName = "path",
+  allowedBaseDir?: string,
 ): Promise<string> {
-  const resolvedRoot = resolve(rootCwd);
+  const resolvedCwd = resolve(rootCwd);
+  const resolvedBase = resolve(allowedBaseDir ?? rootCwd);
   let canonicalRoot: string;
   try {
-    canonicalRoot = await realpath(resolvedRoot);
+    canonicalRoot = await realpath(resolvedBase);
   } catch {
-    throw new PathContainmentError(`Workspace root does not exist or is inaccessible: ${rootCwd}`);
+    throw new PathContainmentError(
+      `Workspace root does not exist or is inaccessible: ${allowedBaseDir ?? rootCwd}`,
+    );
   }
 
   if (rawPath === undefined || rawPath === null) {
-    return canonicalRoot;
+    const canonicalCwd = await resolveCanonicalPath(resolvedCwd, rootCwd);
+    if (!isPathContained(canonicalRoot, canonicalCwd)) {
+      throw new PathContainmentError(
+        `Path containment violation for "${paramName}": "${rootCwd}" resolves outside the configured workspace root.`,
+      );
+    }
+    return canonicalCwd;
   }
 
   if (typeof rawPath !== "string") {
@@ -137,14 +147,20 @@ export async function resolveContainedPath(
 
   const trimmed = rawPath.trim();
   if (trimmed.length === 0) {
-    return canonicalRoot;
+    const canonicalCwd = await resolveCanonicalPath(resolvedCwd, rootCwd);
+    if (!isPathContained(canonicalRoot, canonicalCwd)) {
+      throw new PathContainmentError(
+        `Path containment violation for "${paramName}": "${rootCwd}" resolves outside the configured workspace root.`,
+      );
+    }
+    return canonicalCwd;
   }
 
   if (trimmed.includes("\u0000")) {
     throw new PathContainmentError(`Invalid "${paramName}": null bytes are not allowed.`);
   }
 
-  const candidate = resolve(resolvedRoot, trimmed);
+  const candidate = resolve(resolvedCwd, trimmed);
   const canonicalTarget = await resolveCanonicalPath(candidate, trimmed);
 
   if (!isPathContained(canonicalRoot, canonicalTarget)) {
@@ -267,7 +283,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path");
+      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir);
       const requiredEntries: ReadonlyArray<{ name: string; remediation: string }> = [
         {
           name: "AGENTS.md",
@@ -336,7 +352,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path");
+      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir);
       const report = await ctx.backend.scanSecrets(targetDir);
       return {
         ok: report.passed,
@@ -369,9 +385,9 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const canonicalCwd = await resolveContainedPath(undefined, ctx.cwd, "path");
+      const canonicalCwd = await resolveContainedPath(undefined, ctx.cwd, "path", ctx.allowedBaseDir);
       const explicitDir = hasProvidedPathArg(args.path)
-        ? await resolveContainedPath(args.path, ctx.cwd, "path")
+        ? await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir)
         : null;
 
       let orgRoot: string;
@@ -463,9 +479,9 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path");
+      const targetDir = await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir);
       const orgRootDir = hasProvidedPathArg(args.orgRoot)
-        ? await resolveContainedPath(args.orgRoot, ctx.cwd, "orgRoot")
+        ? await resolveContainedPath(args.orgRoot, ctx.cwd, "orgRoot", ctx.allowedBaseDir)
         : undefined;
       const [doctor, secretScan, mesh] = await Promise.all([
         executeCoreTool("super_doctor", { path: targetDir }, ctx),
@@ -496,6 +512,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       properties: {
         sector: {
           type: "string",
+          enum: ["retail", "healthcare", "realestate", "coaching", "enterprise"],
           description: "Target sector blueprint: retail | healthcare | realestate | coaching | enterprise.",
         },
         query: {
@@ -522,10 +539,14 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const canonicalCwd = await resolveContainedPath(undefined, ctx.cwd, "path");
-      const candidateOrg = await resolveContainedPath(args.path, ctx.cwd, "path");
+      const canonicalCwd = await resolveContainedPath(undefined, ctx.cwd, "path", ctx.allowedBaseDir);
+      const canonicalBase = ctx.allowedBaseDir
+        ? await resolveContainedPath(undefined, ctx.allowedBaseDir, "path", ctx.allowedBaseDir)
+        : canonicalCwd;
+      const hasExplicitPath = hasProvidedPathArg(args.path);
+      const candidateOrg = await resolveContainedPath(args.path, ctx.cwd, "path", ctx.allowedBaseDir);
       const outDir = hasProvidedPathArg(args.out)
-        ? await resolveContainedPath(args.out, ctx.cwd, "out")
+        ? await resolveContainedPath(args.out, ctx.cwd, "out", ctx.allowedBaseDir)
         : undefined;
 
       const activeRepoRoot = ctx.allowParentOrgDiscovery
@@ -541,12 +562,13 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       } else if (await hasKnownOrgRepoChildren(candidateOrg)) {
         orgRoot = candidateOrg;
       } else if (
+        !hasExplicitPath &&
         ctx.allowParentOrgDiscovery &&
         dirname(candidateOrg) !== candidateOrg &&
         (await hasSiblingOrgNodes(dirname(candidateOrg), basename(candidateOrg)))
       ) {
         orgRoot = dirname(candidateOrg);
-      } else if (activeIsRepo && isPathContained(canonicalCwd, activeRepoRoot)) {
+      } else if (!hasExplicitPath && activeIsRepo && isPathContained(canonicalBase, activeRepoRoot)) {
         orgRoot = activeRepoRoot;
       }
 
@@ -579,10 +601,10 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       }
 
       const defaultVerifyTarget =
-        activeIsRepo && isPathContained(canonicalCwd, activeRepoRoot)
+        activeIsRepo && isPathContained(canonicalBase, activeRepoRoot)
           ? activeRepoRoot
           : (await pathExists(resolve(orgRoot, "super-cli"))) &&
-              isPathContained(canonicalCwd, resolve(orgRoot, "super-cli"))
+              isPathContained(canonicalBase, resolve(orgRoot, "super-cli"))
             ? resolve(orgRoot, "super-cli")
             : canonicalCwd;
 
@@ -592,7 +614,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           : defaultVerifyTarget;
 
       const verifyArgs: Record<string, unknown> = { path: verifyTarget };
-      if (isPathContained(canonicalCwd, orgRoot)) {
+      if (isPathContained(canonicalBase, orgRoot)) {
         verifyArgs.orgRoot = orgRoot;
       }
 

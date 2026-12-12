@@ -1,10 +1,12 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '35 5 * * 1'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,7 +17,7 @@ permissions:
 
 jobs:
   verify:
-    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@main
+    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
     with:
       node-version: '22'
       install-command: 'npm ci'
@@ -25,6 +27,7 @@ jobs:
       extra-verify-command: 'node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null'
 
   security-hygiene:
-    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
+    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
     with:
       run-npm-audit: true
+      npm-audit-level: 'high'
