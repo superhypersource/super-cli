@@ -1,4 +1,4 @@
-import { access, readdir } from "node:fs/promises";
+import { access, readdir, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
 import { assertPathWithinBase } from "./paths.ts";
@@ -198,6 +198,22 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      try {
+        const info = await stat(targetDir);
+        if (!info.isDirectory()) {
+          throw new Error(`Not a directory: ${targetDir}`);
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "ENOENT") {
+          throw new Error(`Directory not found: ${targetDir}`);
+        }
+        if (code === "ENOTDIR") {
+          throw new Error(`Not a directory: ${targetDir}`);
+        }
+        throw err;
+      }
+
       const requiredEntries: ReadonlyArray<{ name: string; remediation: string }> = [
         {
           name: "AGENTS.md",

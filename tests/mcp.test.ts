@@ -282,6 +282,22 @@ test("MCP resources/read returns super://runtime", async () => {
   assert.equal(JSON.parse(result.contents[0].text).backend, "phase1-ts");
 });
 
+test("MCP tools/call returns isError true when tool execution throws on invalid path", async () => {
+  const res = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: { name: "super_secret_scan", arguments: { path: "/nonexistent/path/does-not-exist" } },
+    },
+    makeContext(),
+  );
+  assert.ok(res && res.result);
+  const data = res.result as { isError: boolean; content: Array<{ type: string; text: string }> };
+  assert.equal(data.isError, true);
+  assert.match(data.content[0].text, /Directory not found:/);
+});
+
 test("MCP stdio conformance: initialize, ping, malformed frames, invalid args, missing path, unknown tool, and ordering", async () => {
   const { exitCode, responses, stderr } = await runStdioSession([
     JSON.stringify({

@@ -108,6 +108,61 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
     assert.equal(mcpPayload.id, 7);
     assert.equal(mcpPayload.result.isError, false);
 
+    // Nonexistent path returns HTTP 400 error on /api/run and isError: true on /api/mcp
+    const badScanRes = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({ tool: "super_secret_scan", arguments: { path: "/nonexistent/path/does-not-exist" } }),
+    });
+    assert.equal(badScanRes.status, 400);
+    const badScanPayload = (await badScanRes.json()) as { ok: boolean; error: string };
+    assert.equal(badScanPayload.ok, false);
+    assert.match(badScanPayload.error, /Directory not found/);
+
+    const badDoctorRes = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({ tool: "super_doctor", arguments: { path: "/nonexistent/path/does-not-exist" } }),
+    });
+    assert.equal(badDoctorRes.status, 400);
+    const badDoctorPayload = (await badDoctorRes.json()) as { ok: boolean; error: string };
+    assert.equal(badDoctorPayload.ok, false);
+    assert.match(badDoctorPayload.error, /Directory not found/);
+
+    const badMcpRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: { name: "super_secret_scan", arguments: { path: "/nonexistent/path/does-not-exist" } },
+      }),
+    });
+    assert.equal(badMcpRes.status, 200);
+    const badMcpPayload = (await badMcpRes.json()) as {
+      jsonrpc: string;
+      id: number;
+      result: { isError: boolean; content: Array<{ text: string }> };
+    };
+    assert.equal(badMcpPayload.id, 8);
+    assert.equal(badMcpPayload.result.isError, true);
+    assert.match(badMcpPayload.result.content[0].text, /Directory not found/);
+
+    // Verify dashboard HTML includes recovery UI hooks
+    assert.ok(html.includes("Press Enter to run"));
+    assert.ok(html.includes("Reset Path"));
+    assert.ok(html.includes("Retry"));
+
     // Malformed JSON returns HTTP 400 with -32700 Parse error
     const parseErrRes = await fetch(`${baseUrl}/api/mcp`, {
       method: "POST",
