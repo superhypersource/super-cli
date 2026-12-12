@@ -1,10 +1,14 @@
 import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
+import { assertPathWithinBase } from "./paths.ts";
+import { probeMeshNode, runMeshWorkflow } from "../mcp/orchestrator.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
   DoctorReport,
+  MeshNodeReport,
+  MeshOrchestrationStep,
   ToolContext,
   ToolExecutionResult,
 } from "../types.ts";
@@ -18,12 +22,12 @@ const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: strin
   hypergit: {
     role: "Memory & Safety Cortex (Git DAG, Diff, PR Review & Secret Gates)",
     powers: ["super-cli", "repostitch", "devstack-box"],
-    mcpEntry: ["mcp/server.ts", "dist-cli/mcp/server.js"],
+    mcpEntry: ["dist-cli/mcp/server.js", "mcp/server.ts"],
   },
   repostitch: {
     role: "Creation & UI Cortex (Multi-Repo Canvas, WebContainers & Possibility Engine)",
     powers: ["devstack-box", "hypergit"],
-    mcpEntry: ["bin/repostitch.mjs", "src/services/containerBundler.ts"],
+    mcpEntry: ["bin/repostitch-mcp.mjs"],
   },
   "devstack-box": {
     role: "Deployment & Container Hands (Idea Planner, Business Packs & Docker Studio)",
@@ -33,7 +37,7 @@ const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: strin
   ".github": {
     role: "Org Constitution (Manifesto, Shared Identity & Open-Design Standards)",
     powers: ["super-cli", "hypergit", "repostitch", "devstack-box"],
-    mcpEntry: ["MANIFESTO.md"],
+    mcpEntry: [],
   },
 };
 
@@ -57,10 +61,14 @@ function resolveTargetDir(rawPath: unknown, fallbackCwd: string): string {
   return fallbackCwd;
 }
 
-async function hasMcpEntry(dir: string, name: string): Promise<boolean> {
+async function findMcpEntryPath(dir: string, name: string): Promise<string | null> {
   const entries = ROLE_MAP[name]?.mcpEntry ?? [...DEFAULT_MCP_ENTRIES];
-  const results = await Promise.all(entries.map((p) => pathExists(resolve(dir, p))));
-  return results.some(Boolean);
+  for (const relPath of entries) {
+    if (await pathExists(resolve(dir, relPath))) {
+      return relPath;
+    }
+  }
+  return null;
 }
 
 async function isRepositoryRoot(dir: string): Promise<boolean> {
@@ -99,26 +107,54 @@ async function hasSiblingOrgNodes(orgCandidate: string, activeName: string): Pro
   );
 }
 
-async function inspectMeshNode(dir: string, name: string) {
+async function inspectMeshNode(
+  dir: string,
+  name: string,
+  options: { probe?: boolean; probeTimeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<MeshNodeReport> {
   const meta = ROLE_MAP[name] ?? {
     role: "Ecosystem Module",
     powers: [],
     mcpEntry: [...DEFAULT_MCP_ENTRIES],
   };
-  const [hasAgents, hasLicense, hasGitignore, hasDesign, mcpPresent] = await Promise.all([
+  const [hasAgents, hasLicense, hasGitignore, hasDesign, mcpEntryPath] = await Promise.all([
     pathExists(resolve(dir, "AGENTS.md")),
     pathExists(resolve(dir, "LICENSE")),
     pathExists(resolve(dir, ".gitignore")),
     pathExists(resolve(dir, "design")),
-    hasMcpEntry(dir, name),
+    findMcpEntryPath(dir, name),
   ]);
+
+  const mcpEntryPresent = mcpEntryPath !== null;
+  let mcpProbe = undefined;
+  let mcpReady = mcpEntryPresent;
+
+  if (options.probe) {
+    if (!mcpEntryPresent) {
+      mcpProbe = {
+        attempted: false,
+        ok: false,
+        error: "No MCP server entrypoint found",
+      };
+      mcpReady = false;
+    } else {
+      mcpProbe = await probeMeshNode(name, dir, {
+        timeoutMs: options.probeTimeoutMs,
+        signal: options.signal,
+      });
+      mcpReady = mcpProbe.ok;
+    }
+  }
 
   return {
     name,
     path: dir,
     role: meta.role,
     powers: meta.powers,
-    mcpReady: mcpPresent,
+    mcpReady,
+    mcpEntryPresent,
+    mcpEntryPath,
+    ...(mcpProbe ? { mcpProbe } : {}),
     manifestoReady: hasAgents && hasLicense && hasGitignore && hasDesign,
     checks: { agents: hasAgents, license: hasLicense, gitignore: hasGitignore, design: hasDesign },
   };
@@ -259,6 +295,15 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           description:
             "When true, require at least two MCP-ready sibling repositories even in standalone checkouts.",
         },
+        probe: {
+          type: "boolean",
+          description:
+            "When true, spawn each sibling MCP server over stdio and verify a live 2025-03-26 handshake (initialize, ping, tools/list).",
+        },
+        probeTimeoutMs: {
+          type: "number",
+          description: "Optional per-node live MCP probe timeout in milliseconds (default: 5000).",
+        },
       },
       additionalProperties: false,
     },
@@ -267,6 +312,11 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         typeof args.path === "string" && args.path.trim()
           ? resolve(ctx.cwd, args.path.trim())
           : null;
+      const shouldProbe = Boolean(args.probe);
+      const probeTimeoutMs =
+        typeof args.probeTimeoutMs === "number" && Number.isFinite(args.probeTimeoutMs) && args.probeTimeoutMs > 0
+          ? args.probeTimeoutMs
+          : undefined;
 
       let orgRoot: string;
       let standaloneRepoDir: string | null = null;
@@ -294,14 +344,15 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         }
       }
 
+      const inspectOpts = { probe: shouldProbe, probeTimeoutMs, signal: ctx.signal };
       const nodes = standaloneRepoDir
-        ? [await inspectMeshNode(standaloneRepoDir, basename(standaloneRepoDir))]
+        ? [await inspectMeshNode(standaloneRepoDir, basename(standaloneRepoDir), inspectOpts)]
         : await (async () => {
             const entries = await readdir(orgRoot, { withFileTypes: true }).catch(() => []);
             const repoDirs = entries
               .filter((e) => e.isDirectory() && !MESH_IGNORED_DIRS.has(e.name))
               .map((e) => e.name);
-            return Promise.all(repoDirs.map((name) => inspectMeshNode(resolve(orgRoot, name), name)));
+            return Promise.all(repoDirs.map((name) => inspectMeshNode(resolve(orgRoot, name), name, inspectOpts)));
           })();
 
       const mcpNodes = nodes.filter((n) => n.mcpReady).length;
@@ -318,17 +369,129 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
 
       return {
         ok,
-        summary: `Neural Mesh [${mode}]: ${nodes.length} node${nodes.length === 1 ? "" : "s"} discovered in ${orgRoot} (${mcpNodes} MCP/bridge-ready, ${manifestoNodes} Manifesto-ready)`,
+        summary: `Neural Mesh [${mode}${shouldProbe ? ":probed" : ""}]: ${nodes.length} node${nodes.length === 1 ? "" : "s"} discovered in ${orgRoot} (${mcpNodes} MCP/bridge-ready, ${manifestoNodes} Manifesto-ready)`,
         data: {
           orgRoot,
           mode,
           strict: strictMultiNode,
+          probed: shouldProbe,
           nodeCount: nodes.length,
           mcpReadyCount: mcpNodes,
           manifestoReadyCount: manifestoNodes,
           nodes,
           nextActions,
         },
+      };
+    },
+  },
+  {
+    name: "super_mesh_run",
+    cliCommand: "mesh-run",
+    description:
+      "Execute a bounded multi-repo MCP workflow across sibling nodes with hop/depth/timeout budgets, cycle detection, cancellation propagation, and structured tracing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Organization workspace root containing sibling repositories (defaults to cwd or parent).",
+        },
+        steps: {
+          type: "array",
+          description: "Ordered list of workflow steps: [{ node, tool, arguments }].",
+        },
+        maxHops: {
+          type: "number",
+          description: "Maximum allowed tool hops (default: 12; must be positive integer).",
+        },
+        maxDepth: {
+          type: "number",
+          description: "Maximum allowed recursion depth (default: 4; must be positive integer).",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Wall-clock workflow timeout in milliseconds (default: 30000; must be positive).",
+        },
+        traceId: {
+          type: "string",
+          description: "Optional correlation trace ID to propagate across hops.",
+        },
+      },
+      required: ["steps"],
+      additionalProperties: false,
+    },
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      const rawSteps = args.steps;
+      if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+        return {
+          ok: false,
+          summary: "Mesh run failed: steps must be a non-empty array of { node, tool, arguments }",
+          data: { budgetCode: "INVALID_BUDGET", error: "steps must be a non-empty array" },
+        };
+      }
+
+      const steps: MeshOrchestrationStep[] = [];
+      for (const rawStep of rawSteps) {
+        if (typeof rawStep !== "object" || rawStep === null || Array.isArray(rawStep)) {
+          return {
+            ok: false,
+            summary: "Mesh run failed: each step must be an object with node and tool",
+            data: { budgetCode: "INVALID_BUDGET", error: "invalid step entry" },
+          };
+        }
+        const entry = rawStep as Record<string, unknown>;
+        if (typeof entry.node !== "string" || typeof entry.tool !== "string") {
+          return {
+            ok: false,
+            summary: "Mesh run failed: each step requires string node and tool fields",
+            data: { budgetCode: "INVALID_BUDGET", error: "step missing node or tool" },
+          };
+        }
+        steps.push({
+          node: entry.node,
+          tool: entry.tool,
+          arguments:
+            typeof entry.arguments === "object" && entry.arguments !== null && !Array.isArray(entry.arguments)
+              ? (entry.arguments as Record<string, unknown>)
+              : {},
+        });
+      }
+
+      const explicitRoot =
+        typeof args.path === "string" && args.path.trim()
+          ? resolve(ctx.cwd, args.path.trim())
+          : (await hasKnownOrgRepoChildren(ctx.cwd))
+            ? ctx.cwd
+            : dirname(await resolveActiveRepoRoot(ctx.cwd));
+
+      const result = await runMeshWorkflow(
+        {
+          orgRoot: explicitRoot,
+          steps,
+          budgets: {
+            maxHops: args.maxHops !== undefined ? (args.maxHops as number) : ctx.mesh?.maxHops,
+            maxDepth: args.maxDepth !== undefined ? (args.maxDepth as number) : ctx.mesh?.maxDepth,
+            timeoutMs: args.timeoutMs !== undefined ? (args.timeoutMs as number) : undefined,
+          },
+          traceId: typeof args.traceId === "string" ? args.traceId : ctx.mesh?.traceId,
+          parentSpanId: ctx.mesh?.parentSpanId,
+          initialDepth: ctx.mesh ? ctx.mesh.depth + 1 : 1,
+          initialHopCount: ctx.mesh?.hopCount ?? 0,
+          initialVisitedEdges: ctx.mesh?.visitedEdges ?? [],
+        },
+        {
+          signal: ctx.signal,
+          emitProgress: ctx.emitProgress,
+          emitLog: ctx.emitLog,
+        },
+      );
+
+      return {
+        ok: result.ok,
+        summary: result.ok
+          ? `Mesh run [${result.traceId}]: completed ${result.trace.length} hop(s)`
+          : `Mesh run [${result.traceId}] failed (${result.budgetCode ?? "ERROR"}): ${result.error ?? "unknown error"}`,
+        data: result,
       };
     },
   },
@@ -382,6 +545,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       properties: {
         sector: {
           type: "string",
+          enum: ["retail", "healthcare", "realestate", "coaching", "enterprise"],
           description: "Target sector blueprint: retail | healthcare | realestate | coaching | enterprise.",
         },
         query: {
@@ -408,7 +572,28 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const candidateOrg = resolveTargetDir(args.path, ctx.cwd);
+      const allowedBase = ctx.allowedBaseDir ? resolve(ctx.allowedBaseDir) : resolve(ctx.cwd);
+      const hasExplicitPath = typeof args.path === "string" && args.path.trim().length > 0;
+      const hasExplicitOut = typeof args.out === "string" && args.out.trim().length > 0;
+
+      let candidateOrg: string;
+      let validatedOutDir: string | undefined;
+      try {
+        candidateOrg = hasExplicitPath
+          ? await assertPathWithinBase(args.path as string, ctx.cwd, allowedBase, "path")
+          : resolve(ctx.cwd);
+        if (hasExplicitOut) {
+          validatedOutDir = await assertPathWithinBase(args.out as string, ctx.cwd, allowedBase, "out");
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Validation error: ${message}`,
+          data: { error: message },
+        };
+      }
+
       const activeRepoRoot = await resolveActiveRepoRoot(ctx.cwd);
       const activeIsRepo = await isRepositoryRoot(activeRepoRoot);
 
@@ -420,17 +605,16 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       } else if (await hasKnownOrgRepoChildren(candidateOrg)) {
         orgRoot = candidateOrg;
       } else if (
+        !hasExplicitPath &&
         dirname(candidateOrg) !== candidateOrg &&
         (await hasSiblingOrgNodes(dirname(candidateOrg), basename(candidateOrg)))
       ) {
         orgRoot = dirname(candidateOrg);
-      } else if (activeIsRepo) {
+      } else if (!hasExplicitPath && activeIsRepo) {
         orgRoot = activeRepoRoot;
       }
 
       const requestedExecute = Boolean(args.execute);
-      const requestedOutDir =
-        typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined;
 
       let forgeReport: Awaited<ReturnType<typeof runForgePipeline>>;
       try {
@@ -439,7 +623,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             sector: typeof args.sector === "string" ? args.sector : undefined,
             query: typeof args.query === "string" ? args.query : undefined,
             brand: typeof args.brand === "string" ? args.brand : undefined,
-            outDir: requestedOutDir,
+            outDir: validatedOutDir,
             orgRoot,
             execute: requestedExecute,
           },
@@ -481,7 +665,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       );
       const containerizeOk =
         !requestedExecute ||
-        !requestedOutDir ||
+        !validatedOutDir ||
         (forgeReport.stages.containerize.executed &&
           Boolean(forgeReport.stages.stitchAssembly.writtenManifest));
       const overallOk = discoverOk && containerizeOk && verify.ok;
