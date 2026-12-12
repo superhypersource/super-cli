@@ -14,17 +14,22 @@ concurrency:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   verify:
-    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
+    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@main
     with:
       node-version: '22'
       install-command: 'npm ci'
       cache-npm: true
+      read-github-packages: true
       typecheck-command: 'npm run typecheck'
       test-command: 'npm test'
       extra-verify-command: 'node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null'
+
+  token-compliance:
+    uses: superhypersource/.github/.github/workflows/reusable-tokens-v1.yml@main
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
