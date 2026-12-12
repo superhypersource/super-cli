@@ -76,6 +76,26 @@ test("runCli scan flags synthetic secret and redacts output", async () => {
   }
 });
 
+test("runCli catches tool errors cleanly without uncaught exceptions", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const { out, err, io } = createTestIo(repoRoot);
+  const code = await runCli(["scan", "--path", "/nonexistent-super-cli-dir-xyz"], io);
+
+  assert.equal(code, 1);
+  assert.equal(out.length, 0);
+  assert.ok(err.some((line) => line.startsWith("Error:")));
+
+  const jsonRun = createTestIo(repoRoot);
+  const jsonCode = await runCli(
+    ["scan", "--path", "/nonexistent-super-cli-dir-xyz", "--json"],
+    jsonRun.io,
+  );
+  assert.equal(jsonCode, 1);
+  const payload = JSON.parse(jsonRun.out.join("\n")) as { ok: boolean; error: string };
+  assert.equal(payload.ok, false);
+  assert.ok(payload.error.length > 0);
+});
+
 test("scanSecrets passes on clean files with no findings", async () => {
   const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-clean-"));
   try {
@@ -270,7 +290,7 @@ test("runCli catches tool.execute runtime errors with structured output and exit
   assert.equal(plainCode, 1);
   assert.equal(plain.out.length, 0);
   assert.equal(plain.err.length, 1);
-  assert.match(plain.err[0], /Error \(boom\): Simulated tool crash/);
+  assert.match(plain.err[0], /Error: \(boom\) Simulated tool crash/);
   assert.ok(!plain.err[0].includes("at "), "must not dump raw stack trace");
 
   // --json mode -> structured JSON error object, no stack trace
@@ -281,11 +301,13 @@ test("runCli catches tool.execute runtime errors with structured output and exit
   const parsed = JSON.parse(jsonRun.out.join("\n")) as {
     ok: boolean;
     command: string;
-    error: { message: string };
+    summary: string;
+    error: string;
   };
   assert.equal(parsed.ok, false);
   assert.equal(parsed.command, "boom");
-  assert.equal(parsed.error.message, "Simulated tool crash");
+  assert.equal(parsed.summary, "Simulated tool crash");
+  assert.equal(parsed.error, "Simulated tool crash");
 });
 
 test("runCli catches startUiServer startup errors (EADDRINUSE) without raw stack trace", async () => {
@@ -305,11 +327,14 @@ test("runCli catches startUiServer startup errors (EADDRINUSE) without raw stack
     const parsed = JSON.parse(out.join("\n")) as {
       ok: boolean;
       command: string;
-      error: { message: string; code?: string };
+      summary: string;
+      error: string;
+      code?: string;
     };
     assert.equal(parsed.ok, false);
     assert.equal(parsed.command, "ui");
-    assert.equal(parsed.error.code, "EADDRINUSE");
+    assert.equal(parsed.code, "EADDRINUSE");
+    assert.ok(parsed.error.length > 0);
   } finally {
     await new Promise<void>((resolveClose) => blocker.close(() => resolveClose()));
   }
