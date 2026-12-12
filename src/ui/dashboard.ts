@@ -1096,8 +1096,8 @@ ${SYNCED_TOKENS_CSS}
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <select id="mcp-tool-select" class="mcp-select" aria-label="Select MCP tool"></select>
               <div class="seg-group" role="tablist" aria-label="Request editor mode">
-                <button id="mode-form-btn" type="button" class="seg-btn active" data-editor-mode="form">Form</button>
-                <button id="mode-raw-btn" type="button" class="seg-btn" data-editor-mode="raw">Raw JSON-RPC</button>
+                <button id="mode-form-btn" type="button" role="tab" aria-selected="true" class="seg-btn active" data-editor-mode="form">Form</button>
+                <button id="mode-raw-btn" type="button" role="tab" aria-selected="false" class="seg-btn" data-editor-mode="raw">Raw JSON-RPC</button>
               </div>
             </div>
             <button id="send-mcp-btn" type="button" class="btn-primary" style="height: 28px;">Execute tools/call</button>
