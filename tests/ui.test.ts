@@ -534,3 +534,14 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
   }
 });
+
+test("Mission Control uses vendored tokens and extracted assets with zero inline styles, outline: none, or sub-12px fonts", () => {
+  const liveHtml = renderMissionControlHtml("superhypersource/super-cli", { mode: "live" });
+  assert.ok(liveHtml.includes("--shs-color-surface-void"));
+  assert.ok(liveHtml.includes(":focus-visible"));
+  assert.equal(/fonts\.googleapis\.com/i.test(liveHtml), false);
+  assert.equal(/\bstyle\s*=/.test(liveHtml), false);
+  assert.equal(/outline:\s*none/.test(liveHtml), false);
+  assert.equal(/font-size:\s*(?:[0-9]|1[01])(?:\.\d+)?px/.test(liveHtml), false);
+});
+

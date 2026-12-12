@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="super-csrf-token" content="{{CSRF_TOKEN}}" />
+  <title>{{TITLE}} — Mission Control &amp; MCP Inspector</title>
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#10b981" />
+  <meta name="description" content="Super CLI Mission Control &amp; MCP JSON-RPC 2.0 Inspector for superhypersource/super-cli." />
+  <link rel="canonical" href="https://superhypersource.github.io/super-cli/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="{{TITLE}} — Mission Control &amp; MCP Inspector" />
+  <meta property="og:description" content="Inspect runtime status, Manifesto doctor checks, secret scans, and live MCP JSON-RPC 2.0 calls." />
+  <meta property="og:url" content="https://superhypersource.github.io/super-cli/" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090b'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='700' font-size='14' fill='%2310b981'%3ES%3E_%3C/text%3E%3C/svg%3E" />
+  <style>
+{{TOKENS_CSS}}
+
+{{APP_CSS}}
+  </style>
+</head>
+<body data-mission-control-mode="{{MODE}}">
+  <header class="topbar">
+    <div class="brand">
+      <span class="monogram">S&gt;_</span>
+      <span class="brand-title">Super CLI</span>
+      <span class="pill">v{{CLI_VERSION}}</span>
+      {{STATUS_BADGES}}
+    </div>
+
+    <div class="workspace-wrap">
+      <svg class="workspace-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+      </svg>
+      <input id="workspace-path" class="workspace-input" type="text" aria-label="Workspace path" value="{{WORKSPACE}}" />
+    </div>
+
+    <div class="topbar-actions">
+      <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill pill-link">GitHub</a>
+      <span id="backend-pill" class="pill pill-cyan">{{BACKEND_LABEL}}</span>
+      <button id="run-all-btn" type="button" class="btn-primary">
+        <span>▶</span>
+        <span>Run All Checks</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="main">
+    <section class="bento-grid">
+      <article class="card">
+        <div class="card-head">
+          <span class="card-title">Runtime Status</span>
+          <span class="pill pill-cyan">super_status</span>
+        </div>
+        <div class="metric-grid">
+          <div class="metric-tile">
+            <div class="metric-label">Node Version</div>
+            <div id="stat-node" class="metric-val">—</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">Platform</div>
+            <div id="stat-platform" class="metric-val">—</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">Active Backend</div>
+            <div id="stat-backend" class="metric-val text-accent">—</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">Tool Parity</div>
+            <div id="stat-parity" class="metric-val text-accent">Loading…</div>
+          </div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <span class="card-title">Manifesto Doctor</span>
+          <span id="doctor-badge" class="pill pill-emerald">Checking…</span>
+        </div>
+        <div id="doctor-list" class="check-list"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <span class="card-title">Secret Scanner</span>
+          <span class="pill pill-cyan">super_secret_scan</span>
+        </div>
+        <div class="metric-grid">
+          <div class="metric-tile">
+            <div class="metric-label">Files Scanned</div>
+            <div id="scan-files" class="metric-val">—</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">Findings</div>
+            <div id="scan-findings-count" class="metric-val">—</div>
+          </div>
+        </div>
+        <div id="scan-banner" class="scan-banner">
+          <div>
+            <div id="scan-status-title" class="scan-status-title">Ready</div>
+            <div id="scan-status-sub" class="scan-status-sub">Run scan to inspect directory</div>
+          </div>
+          <span id="scan-pill" class="pill pill-emerald">CLEAN</span>
+        </div>
+      </article>
+    </section>
+
+    <section class="console-grid">
+      <div class="console-panel">
+        <div class="console-bar">
+          <span class="console-title">CLI Command Runner</span>
+          <div class="bar-controls">
+            <div id="cli-cmd-tabs" class="seg-group" role="tablist" aria-label="CLI commands"></div>
+            <button id="json-toggle" type="button" class="btn-secondary mono">--json</button>
+          </div>
+        </div>
+        <div class="terminal-box">
+          <div id="cli-error-panel" class="error-panel hidden" role="alert">
+            <div class="error-panel-head">
+              <span id="cli-error-title" class="error-panel-title">CLI Request Error</span>
+              <span id="cli-error-code" class="pill pill-rose">ERROR</span>
+            </div>
+            <div id="cli-error-message" class="error-panel-body"></div>
+          </div>
+          <pre id="cli-output" class="pre-out">Discovering tools via MCP…</pre>
+        </div>
+      </div>
+
+      <div class="console-panel">
+        <div class="console-bar">
+          <span class="console-title">MCP JSON-RPC 2.0 Inspector</span>
+          <div class="seg-group" role="tablist" aria-label="Inspector sections">
+            <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
+            <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
+          </div>
+        </div>
+
+        <div id="inspector-tools-view" class="inspector-body">
+          <div class="inspector-subbar">
+            <div class="bar-controls">
+              <select id="mcp-tool-select" class="mcp-select" aria-label="Select MCP tool"></select>
+              <div class="seg-group" role="tablist" aria-label="Request editor mode">
+                <button id="mode-form-btn" type="button" class="seg-btn active" data-editor-mode="form">Form</button>
+                <button id="mode-raw-btn" type="button" class="seg-btn" data-editor-mode="raw">Raw JSON-RPC</button>
+              </div>
+            </div>
+            <button id="send-mcp-btn" type="button" class="btn-primary btn-primary-compact">Execute tools/call</button>
+          </div>
+
+          <div class="mcp-split">
+            <div class="mcp-pane">
+              <div id="mcp-tool-meta" class="tool-meta">
+                <div id="mcp-tool-title" class="tool-meta-name">Loading tools…</div>
+                <div id="mcp-tool-desc" class="tool-meta-desc">Discovering capabilities via tools/list.</div>
+              </div>
+
+              <form id="mcp-tool-form" class="schema-form" novalidate></form>
+
+              <div id="mcp-raw-wrap" class="raw-wrap hidden">
+                <div class="pane-label">
+                  <span>REQUEST PAYLOAD</span>
+                  <span class="mono text-secondary-accent">jsonrpc: "2.0"</span>
+                </div>
+                <textarea id="mcp-req" class="mcp-editor" spellcheck="false" aria-label="Raw JSON-RPC request payload"></textarea>
+              </div>
+            </div>
+
+            <div class="mcp-pane">
+              <div class="pane-label">
+                <span>RESPONSE</span>
+                <div class="status-inline">
+                  <span id="mcp-res-status" class="pill">—</span>
+                  <span id="mcp-latency" class="mono text-accent">—</span>
+                </div>
+              </div>
+              <div id="mcp-error-panel" class="error-panel hidden" role="alert">
+                <div class="error-panel-head">
+                  <span id="mcp-error-title" class="error-panel-title"></span>
+                  <span id="mcp-error-code" class="pill pill-rose"></span>
+                </div>
+                <div id="mcp-error-message" class="error-panel-body"></div>
+              </div>
+              <pre id="mcp-res" class="pre-out mcp-editor mcp-output"></pre>
+            </div>
+          </div>
+        </div>
+
+        <div id="inspector-resources-view" class="inspector-body hidden">
+          <div class="inspector-subbar">
+            <span class="mono subbar-caption">resources/list → resources/read</span>
+            <button id="refresh-resources-btn" type="button" class="btn-secondary">Refresh Resources</button>
+          </div>
+
+          <div class="mcp-split">
+            <div class="mcp-pane">
+              <div class="pane-label">
+                <span>DISCOVERED RESOURCES</span>
+                <span class="mono text-secondary-accent">resources/list</span>
+              </div>
+              <div id="mcp-resources-list" class="resource-list"></div>
+            </div>
+
+            <div class="mcp-pane">
+              <div class="pane-label">
+                <span id="mcp-resource-uri">RESOURCE CONTENT</span>
+                <div class="status-inline">
+                  <span id="mcp-resource-mime" class="pill">—</span>
+                  <span id="mcp-resource-latency" class="mono text-accent">—</span>
+                </div>
+              </div>
+              <div id="mcp-resource-error-panel" class="error-panel hidden" role="alert">
+                <div class="error-panel-head">
+                  <span id="mcp-resource-error-title" class="error-panel-title"></span>
+                  <span id="mcp-resource-error-code" class="pill pill-rose"></span>
+                </div>
+                <div id="mcp-resource-error-message" class="error-panel-body"></div>
+              </div>
+              <pre id="mcp-resource-content" class="pre-out mcp-editor mcp-output">Select a resource to inspect via resources/read.</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+{{MODE_BOOT_SCRIPT}}
+{{APP_SCRIPT}}
+  </script>
+</body>
+</html>
