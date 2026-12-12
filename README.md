@@ -87,3 +87,12 @@ super-cli/
 
 - Source code: [MIT](./LICENSE)
 - Design assets (`/design`): [CC-BY-SA 4.0](./design/README.md)
+
+## MCP Stdio Contract
+
+`super-cli`, `devstack-box`, and `hypergit` share one zero-dependency MCP stdio contract:
+
+- **Protocol version:** `2025-03-26` advertised in `initialize`.
+- **Framing & ordering:** Newline-delimited JSON-RPC 2.0 over `stdin`/`stdout`, processed sequentially with `for await (const line of rl)` so replies never arrive out of order. Diagnostics go strictly to `stderr`.
+- **Validation & standard methods:** Invalid JSON returns `-32700`, non-object or non-`2.0` frames return `-32600`, notifications without `id` return `null` (no stdout frame), `ping` returns `{}`, and unknown methods return `-32601`.
+- **Pure handler:** `src/mcp/server.ts` exports `handleMcpMessage` for direct `node --test` conformance testing with zero runtime npm dependencies.
