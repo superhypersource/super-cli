@@ -162,16 +162,40 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const requiredEntries = ["AGENTS.md", "LICENSE", ".gitignore", "design"];
+      const requiredEntries: ReadonlyArray<{ name: string; remediation: string }> = [
+        {
+          name: "AGENTS.md",
+          remediation: "Add an AGENTS.md file documenting repository architecture and contributor guidelines.",
+        },
+        {
+          name: "LICENSE",
+          remediation: "Add an open-source LICENSE file (e.g., MIT or Apache-2.0).",
+        },
+        {
+          name: ".gitignore",
+          remediation: "Add a .gitignore file to exclude dependencies, build outputs, and .env files.",
+        },
+        {
+          name: "design",
+          remediation: "Create a design/ directory for open-design assets (SVG or .penpot).",
+        },
+      ];
 
       const checks: DoctorCheck[] = await Promise.all(
-        requiredEntries.map(async (entry) => {
-          const exists = await pathExists(resolve(targetDir, entry));
-          return {
-            name: entry,
-            ok: exists,
-            detail: exists ? "present" : "missing",
-          };
+        requiredEntries.map(async ({ name, remediation }) => {
+          const exists = await pathExists(resolve(targetDir, name));
+          return exists
+            ? {
+                name,
+                ok: true,
+                detail: "present",
+              }
+            : {
+                name,
+                ok: false,
+                detail: "missing",
+                remediation,
+              };
         }),
       );
 
@@ -404,14 +428,35 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         orgRoot = activeRepoRoot;
       }
 
-      const forgeReport = await runForgePipeline({
-        sector: typeof args.sector === "string" ? args.sector : undefined,
-        query: typeof args.query === "string" ? args.query : undefined,
-        brand: typeof args.brand === "string" ? args.brand : undefined,
-        outDir: typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined,
-        orgRoot,
-        execute: Boolean(args.execute),
-      });
+      const requestedExecute = Boolean(args.execute);
+      const requestedOutDir =
+        typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined;
+
+      let forgeReport: Awaited<ReturnType<typeof runForgePipeline>>;
+      try {
+        forgeReport = await runForgePipeline(
+          {
+            sector: typeof args.sector === "string" ? args.sector : undefined,
+            query: typeof args.query === "string" ? args.query : undefined,
+            brand: typeof args.brand === "string" ? args.brand : undefined,
+            outDir: requestedOutDir,
+            orgRoot,
+            execute: requestedExecute,
+          },
+          ctx.commandRunner,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Forge [failed] (${typeof args.sector === "string" ? args.sector : "retail"}) -> ${message}`,
+          data: {
+            mode: requestedExecute ? "executed" : "dry-run",
+            sector: typeof args.sector === "string" ? args.sector : "retail",
+            error: message,
+          },
+        };
+      }
 
       const defaultVerifyTarget = activeIsRepo
         ? activeRepoRoot
@@ -430,8 +475,19 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         ctx,
       );
 
+      const discoverOk = forgeReport.stages.discoverAndFork.forkTargets.every(
+        (target) =>
+          !target.status.startsWith("skipped:") && !target.status.startsWith("failed"),
+      );
+      const containerizeOk =
+        !requestedExecute ||
+        !requestedOutDir ||
+        (forgeReport.stages.containerize.executed &&
+          Boolean(forgeReport.stages.stitchAssembly.writtenManifest));
+      const overallOk = discoverOk && containerizeOk && verify.ok;
+
       return {
-        ok: verify.ok,
+        ok: overallOk,
         summary: `Forge [${forgeReport.mode}] (${forgeReport.sector.id}) -> ${verify.summary}`,
         data: {
           ...forgeReport,
