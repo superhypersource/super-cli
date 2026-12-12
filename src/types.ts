@@ -92,6 +92,7 @@ export interface ToolJsonSchema {
 export interface ToolContext {
   cwd: string;
   backend: RuntimeBackend;
+  allowedBaseDir?: string;
   commandRunner?: (
     cmd: string,
     args: string[],
