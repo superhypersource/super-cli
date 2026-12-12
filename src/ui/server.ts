@@ -127,7 +127,7 @@ export function createUiServer(ctx: ToolContext): Server {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
       });
-      res.end(renderMissionControlHtml(ctx.cwd, apiToken));
+      res.end(renderMissionControlHtml(ctx.cwd, { mode: "live", apiToken }));
       return;
     }
 
