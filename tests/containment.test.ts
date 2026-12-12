@@ -127,6 +127,14 @@ test("all five path-accepting core tools reject out-of-workspace paths before to
       { tool: "super_secret_scan", args: { path: "escape-link" } },
       { tool: "super_mesh", args: { path: "../outside" } },
       { tool: "super_mesh", args: { path: fixture.siblingPrefixDir } },
+      {
+        tool: "super_mesh_run",
+        args: { path: "../outside", steps: [{ node: "super-cli", tool: "super_status" }] },
+      },
+      {
+        tool: "super_mesh_run",
+        args: { path: "escape-link", steps: [{ node: "super-cli", tool: "super_status" }] },
+      },
       { tool: "super_verify", args: { path: "../outside" } },
       { tool: "super_verify", args: { path: ".", orgRoot: "../outside" } },
       { tool: "super_verify", args: { path: ".", orgRoot: "escape-link" } },

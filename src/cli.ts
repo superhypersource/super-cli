@@ -23,6 +23,7 @@ export interface ParsedCliArgs {
   execute: boolean;
   strict: boolean;
   allowParentOrg: boolean;
+  probe: boolean;
   path?: string;
   port?: number;
   sector?: string;
@@ -46,6 +47,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     execute: false,
     strict: false,
     allowParentOrg: false,
+    probe: false,
   };
 
   let commandSet = false;
@@ -63,6 +65,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.strict = true;
     } else if (token === "--allow-parent-org") {
       parsed.allowParentOrg = true;
+    } else if (token === "--probe") {
+      parsed.probe = true;
     } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -124,6 +128,7 @@ export function formatHelpText(): string {
     "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
     "  --strict           Require multi-node MCP mesh validation in `mesh`",
     "  --allow-parent-org Opt in to sibling org repo discovery in parent directory for `mesh`/`forge`",
+    "  --probe            Perform live stdio MCP 2025-03-26 handshakes in `mesh`",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
     "  --help, -h         Show this help message",
@@ -299,8 +304,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.out) toolArgs.out = args.out;
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;
+  if (args.probe) toolArgs.probe = true;
 
-  let result;
+  let result: ToolExecutionResult;
   try {
     result = await tool.execute(toolArgs, ctx);
   } catch (err) {
