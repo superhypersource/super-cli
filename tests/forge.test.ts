@@ -183,52 +183,46 @@ test("super_forge rejects out-of-workspace path/out arguments and symlink escape
     const ctx = { cwd: workspaceDir, backend: createRuntimeBackend() };
 
     // 1. Absolute out-of-workspace path and out
-    await assert.rejects(
-      () =>
-        executeCoreTool(
-          "super_forge",
-          {
-            sector: "retail",
-            path: controlledOrgDir,
-            out: outsideOutDir,
-            execute: true,
-          },
-          ctx,
-        ),
-      /resolves outside the allowed workspace root/,
+    const absRes = await executeCoreTool(
+      "super_forge",
+      {
+        sector: "retail",
+        path: controlledOrgDir,
+        out: outsideOutDir,
+        execute: true,
+      },
+      ctx,
     );
+    assert.equal(absRes.ok, false);
+    assert.match(absRes.summary, /Validation error/i);
 
     // 2. Relative traversal in out
-    await assert.rejects(
-      () =>
-        executeCoreTool(
-          "super_forge",
-          {
-            sector: "retail",
-            out: "../outside-out",
-            execute: true,
-          },
-          ctx,
-        ),
-      /resolves outside the allowed workspace root/,
+    const relRes = await executeCoreTool(
+      "super_forge",
+      {
+        sector: "retail",
+        out: "../outside-out",
+        execute: true,
+      },
+      ctx,
     );
+    assert.equal(relRes.ok, false);
+    assert.match(relRes.summary, /Validation error/i);
 
-    // 3. Symlink inside workspace pointing outside workspace
+    // 3. Dangling symlink inside workspace pointing outside workspace
     const escapeLink = join(workspaceDir, "escape-out");
     await symlink(outsideOutDir, escapeLink);
-    await assert.rejects(
-      () =>
-        executeCoreTool(
-          "super_forge",
-          {
-            sector: "retail",
-            out: "escape-out/nested-app",
-            execute: true,
-          },
-          ctx,
-        ),
-      /resolves outside the allowed workspace root/,
+    const symlinkRes = await executeCoreTool(
+      "super_forge",
+      {
+        sector: "retail",
+        out: "escape-out/nested-app",
+        execute: true,
+      },
+      ctx,
     );
+    assert.equal(symlinkRes.ok, false);
+    assert.match(symlinkRes.summary, /Validation error/i);
 
     assert.equal(await pathExists(canaryFile), false);
     assert.equal(await pathExists(join(outsideOutDir, "repostitch.forge.json")), false);
@@ -266,7 +260,7 @@ test("runForgePipeline rejects devstackCli resolving outside trustedRoot before 
             return { stdout: "[]", stderr: "" };
           },
         ),
-      /Refusing to execute devstack CLI outside trusted root/,
+      /resolves outside organization root/i,
     );
 
     assert.equal(runnerInvoked, false);
@@ -324,7 +318,8 @@ test("runForgePipeline fails fast on gh repo fork errors, leaves targetOutDir em
         execute: true,
       },
       {
-        cwd: orgRoot,
+        cwd: join(orgRoot, "super-cli"),
+        allowedBaseDir: orgRoot,
         backend: createRuntimeBackend(),
         commandRunner: failingRunner,
       },
@@ -414,5 +409,148 @@ test("runForgePipeline stages atomically, rolls back on Stage 3 failure, and rep
     assert.equal(nodeCall.args[2], "dukaan-box");
   } finally {
     await rm(orgRoot, { recursive: true, force: true });
+  }
+});
+
+test("runForgePipeline passes -- before query and strips newlines from brandName in .env.example", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-forge-hardening-"));
+  try {
+    const orgRoot = join(tempRoot, "org");
+    const devstackBinDir = join(orgRoot, "devstack-box", "bin");
+    const outDir = join(orgRoot, "forged-out");
+    await mkdir(devstackBinDir, { recursive: true });
+    await writeFile(join(devstackBinDir, "devstack.js"), "// mock devstack\n", "utf8");
+
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const maliciousQuery = "--owner=attacker";
+    const maliciousBrand = "Acme\nINJECTED_SECRET=evil\r\nEXTRA=1";
+
+    await runForgePipeline(
+      {
+        sector: "retail",
+        query: maliciousQuery,
+        brand: maliciousBrand,
+        outDir,
+        orgRoot,
+        execute: true,
+      },
+      async (cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === "gh" && args[0] === "search") {
+          return { stdout: "[]", stderr: "" };
+        }
+        return { stdout: "", stderr: "" };
+      },
+    );
+
+    const searchCall = calls.find((c) => c.cmd === "gh" && c.args[0] === "search");
+    assert.ok(searchCall, "Expected gh search repos call");
+    const terminatorIndex = searchCall.args.indexOf("--");
+    assert.ok(terminatorIndex > 0, "Expected -- flag terminator in gh search repos args");
+    assert.equal(searchCall.args[terminatorIndex + 1], maliciousQuery);
+
+    const envContent = await readFile(join(outDir, ".env.example"), "utf8");
+    const envLines = envContent.trim().split("\n");
+    assert.equal(envLines.length, 4, "Expected exactly 4 env entries with no injected lines");
+    assert.ok(!envLines.some((line) => line.startsWith("INJECTED_SECRET=")));
+    assert.ok(!envLines.some((line) => line.startsWith("EXTRA=")));
+    assert.ok(envLines[0].startsWith("BRAND_NAME="));
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("runForgePipeline rejects devstackCli symlink escaping orgRoot without creating output or running node", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-forge-symlink-"));
+  try {
+    const orgRoot = join(tempRoot, "org");
+    const outsideDir = join(tempRoot, "outside");
+    const outDir = join(orgRoot, "forged-out");
+    await mkdir(join(orgRoot, "devstack-box", "bin"), { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    const outsideScript = join(outsideDir, "evil.js");
+    await writeFile(outsideScript, "process.exit(1);\n", "utf8");
+    await symlink(outsideScript, join(orgRoot, "devstack-box", "bin", "devstack.js"));
+
+    let nodeCalled = false;
+    await assert.rejects(
+      () =>
+        runForgePipeline(
+          {
+            sector: "retail",
+            brand: "SafeBrand",
+            outDir,
+            orgRoot,
+            execute: true,
+          },
+          async (cmd, args) => {
+            if (cmd === "node") nodeCalled = true;
+            if (cmd === "gh" && args[0] === "search") return { stdout: "[]", stderr: "" };
+            return { stdout: "", stderr: "" };
+          },
+        ),
+      /resolves outside organization root/i,
+    );
+
+    assert.equal(nodeCalled, false, "node must not be invoked when devstackCli escapes orgRoot");
+    await assert.rejects(() => access(outDir), "targetOutDir must not be created on invalid devstackCli");
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("super_forge tool blocks out and path escaping the active workspace", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-forge-workspace-"));
+  try {
+    const workspace = join(tempRoot, "workspace");
+    const outside = join(tempRoot, "outside");
+    await mkdir(workspace, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await symlink(outside, join(workspace, "escape-link"));
+
+    const ctx = {
+      cwd: workspace,
+      backend: createRuntimeBackend(),
+    };
+
+    const escapedOutTarget = join(outside, "created-by-escape");
+    const outTraversalRes = await executeCoreTool(
+      "super_forge",
+      { out: "../outside/created-by-escape", execute: true },
+      ctx,
+    );
+    assert.equal(outTraversalRes.ok, false);
+    assert.match(outTraversalRes.summary, /Validation error/i);
+    await assert.rejects(() => access(escapedOutTarget), "Escaped out dir must not be created");
+
+    const outSymlinkRes = await executeCoreTool(
+      "super_forge",
+      { out: "escape-link/created-via-symlink", execute: true },
+      ctx,
+    );
+    assert.equal(outSymlinkRes.ok, false);
+    assert.match(outSymlinkRes.summary, /Validation error/i);
+    await assert.rejects(
+      () => access(join(outside, "created-via-symlink")),
+      "Symlink-escaped out dir must not be created",
+    );
+
+    const pathTraversalRes = await executeCoreTool(
+      "super_forge",
+      { path: "../outside", execute: false },
+      ctx,
+    );
+    assert.equal(pathTraversalRes.ok, false);
+    assert.match(pathTraversalRes.summary, /Validation error/i);
+
+    const pathSymlinkRes = await executeCoreTool(
+      "super_forge",
+      { path: "escape-link", execute: false },
+      ctx,
+    );
+    assert.equal(pathSymlinkRes.ok, false);
+    assert.match(pathSymlinkRes.summary, /Validation error/i);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
   }
 });

@@ -62,34 +62,59 @@ export async function resolveCanonicalPath(
 }
 
 /**
- * Returns true if candidatePath is equal to or strictly inside rootPath.
+ * Alias for resolveCanonicalPath for compatibility with callers importing resolveRealPath.
+ */
+export async function resolveRealPath(targetPath: string): Promise<string> {
+  return resolveCanonicalPath(targetPath);
+}
+
+/**
+ * Returns true if candidateRealPath is equal to or strictly inside baseRealPath.
  * Both paths should already be canonicalized.
  */
-export function isWithinRoot(candidatePath: string, rootPath: string): boolean {
-  const rel = relative(rootPath, candidatePath);
+export function isPathWithinBase(candidateRealPath: string, baseRealPath: string): boolean {
+  const rel = relative(baseRealPath, candidateRealPath);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export const isWithinRoot = isPathWithinBase;
+
+/**
+ * Validates that rawPath (resolved relative to cwd) resolves inside allowedBaseDir
+ * after following symlinks (including dangling symlinks) on all path components.
+ */
+export async function assertPathWithinBase(
+  rawPath: string,
+  cwd: string,
+  allowedBaseDir: string,
+  label: string,
+): Promise<string> {
+  if (rawPath.includes("\0")) {
+    throw new Error(`Invalid ${label}: path contains null byte.`);
+  }
+  const baseRealPath = await resolveCanonicalPath(allowedBaseDir);
+  const candidatePath = resolve(cwd, rawPath.trim());
+  const candidateRealPath = await resolveCanonicalPath(candidatePath);
+  if (!isPathWithinBase(candidateRealPath, baseRealPath)) {
+    throw new Error(
+      `Invalid ${label}: resolved path "${candidateRealPath}" escapes allowed workspace "${baseRealPath}".`,
+    );
+  }
+  return candidateRealPath;
 }
 
 /**
  * Resolves a caller-supplied path against baseDir and enforces canonical
- * containment within baseDir (including symlink resolution on existing parents).
+ * containment within allowedBaseDir (defaulting to baseDir).
  */
 export async function resolveContainedPath(
   rawPath: unknown,
   baseDir: string,
   label = "path",
+  allowedBaseDir?: string,
 ): Promise<string> {
-  const canonicalBase = await resolveCanonicalPath(baseDir);
   if (typeof rawPath !== "string" || rawPath.trim().length === 0) {
-    return canonicalBase;
+    return resolveCanonicalPath(baseDir);
   }
-
-  const candidate = resolve(canonicalBase, rawPath.trim());
-  const canonicalCandidate = await resolveCanonicalPath(candidate);
-  if (!isWithinRoot(canonicalCandidate, canonicalBase)) {
-    throw new Error(
-      `Invalid ${label}: "${rawPath}" resolves outside the allowed workspace root (${canonicalBase}).`,
-    );
-  }
-  return canonicalCandidate;
+  return assertPathWithinBase(rawPath, baseDir, allowedBaseDir ?? baseDir, label);
 }

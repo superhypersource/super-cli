@@ -2,7 +2,11 @@ import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
-import { isWithinRoot, resolveCanonicalPath } from "./paths.ts";
+import { isPathWithinBase, resolveCanonicalPath } from "./paths.ts";
+
+function sanitizeEnvValue(value: string): string {
+  return value.replace(/[\r\n]+/g, "");
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -150,14 +154,13 @@ export async function runForgePipeline(
 }> {
   const blueprint = findSectorBlueprint(input.sector);
   const query = (input.query || blueprint.searchQuery).trim();
-  const brandName = (input.brand || `${blueprint.id}-studio`).trim();
+  const brandName = sanitizeEnvValue(input.brand || `${blueprint.id}-studio`).trim() || `${blueprint.id}-studio`;
   const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
   const execute = Boolean(input.execute);
 
   const searchArgs = [
     "search",
     "repos",
-    query,
     "--license",
     "mit",
     "--license",
@@ -168,6 +171,8 @@ export async function runForgePipeline(
     "5",
     "--json",
     "fullName,license,stargazersCount,url",
+    "--",
+    query,
   ];
   const searchCommand = `gh ${searchArgs.join(" ")}`;
 
@@ -212,9 +217,9 @@ export async function runForgePipeline(
   const targetOutDir = input.outDir ? await resolveCanonicalPath(input.outDir) : undefined;
 
   if (execute && targetOutDir) {
-    if (!isWithinRoot(devstackCli, trustedBase)) {
+    if (!isPathWithinBase(devstackCli, trustedBase)) {
       throw new Error(
-        `Refusing to execute devstack CLI outside trusted root (${trustedBase}): ${devstackCli}`,
+        `Invalid devstack CLI path: "${devstackCli}" resolves outside organization root "${trustedBase}".`,
       );
     }
 
@@ -250,7 +255,7 @@ export async function runForgePipeline(
       await writeFile(
         resolve(stagingDir, ".env.example"),
         Object.entries(whiteLabelEnv)
-          .map(([k, v]) => `${k}=${v}`)
+          .map(([k, v]) => `${k}=${sanitizeEnvValue(v)}`)
           .join("\n") + "\n",
         "utf8",
       );
