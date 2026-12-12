@@ -21,7 +21,7 @@ import type {
   ToolContext,
 } from "../types.ts";
 
-const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
+export const MCP_PROTOCOL_VERSION = "2025-03-26";
 
 const schemaValidator = new AjvJsonSchemaValidator();
 const toolValidators = new Map(
@@ -82,11 +82,29 @@ function normalizeFrame(raw: unknown):
     normalized.id = record.id;
   }
 
-  if (record.method === "initialize" && (record.params === undefined || record.params === null)) {
+  if (record.method === "initialize") {
+    const rawParams =
+      typeof record.params === "object" && record.params !== null && !Array.isArray(record.params)
+        ? (record.params as Record<string, unknown>)
+        : {};
     normalized.params = {
-      protocolVersion: DEFAULT_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: "mcp-client", version: "0.0.0" },
+      ...rawParams,
+      protocolVersion:
+        typeof rawParams.protocolVersion === "string"
+          ? rawParams.protocolVersion
+          : MCP_PROTOCOL_VERSION,
+      capabilities:
+        typeof rawParams.capabilities === "object" &&
+        rawParams.capabilities !== null &&
+        !Array.isArray(rawParams.capabilities)
+          ? rawParams.capabilities
+          : {},
+      clientInfo:
+        typeof rawParams.clientInfo === "object" &&
+        rawParams.clientInfo !== null &&
+        !Array.isArray(rawParams.clientInfo)
+          ? rawParams.clientInfo
+          : { name: "mcp-client", version: "0.0.0" },
     };
   } else if (record.params !== undefined) {
     normalized.params = record.params;

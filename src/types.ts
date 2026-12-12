@@ -33,6 +33,7 @@ export interface DoctorCheck {
   name: string;
   ok: boolean;
   detail: string;
+  remediation?: string;
 }
 
 export interface DoctorReport {
@@ -40,6 +41,39 @@ export interface DoctorReport {
   backend: RuntimeBackendId;
   checks: DoctorCheck[];
   healthy: boolean;
+}
+
+export interface MeshNodeReport {
+  name: string;
+  path: string;
+  role: string;
+  powers: string[];
+  mcpReady: boolean;
+  manifestoReady: boolean;
+  checks: {
+    agents: boolean;
+    license: boolean;
+    gitignore: boolean;
+    design: boolean;
+  };
+}
+
+export interface MeshReport {
+  orgRoot: string;
+  mode: "standalone" | "multi-node";
+  strict: boolean;
+  nodeCount: number;
+  mcpReadyCount: number;
+  manifestoReadyCount: number;
+  nodes: MeshNodeReport[];
+  nextActions: string[];
+}
+
+export interface VerifyReport {
+  targetDir: string;
+  doctor: DoctorReport;
+  secretScan: SecretScanReport;
+  mesh: MeshReport;
 }
 
 export interface RuntimeBackend {
@@ -58,6 +92,11 @@ export interface ToolJsonSchema {
 export interface ToolContext {
   cwd: string;
   backend: RuntimeBackend;
+  commandRunner?: (
+    cmd: string,
+    args: string[],
+    cwd?: string,
+  ) => Promise<{ stdout: string; stderr: string }>;
 }
 
 export interface ToolExecutionResult {

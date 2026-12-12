@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@main
+    with:
+      node-version: '22'
+      install-command: 'npm ci'
+      cache-npm: true
+      typecheck-command: 'npm run typecheck'
+      test-command: 'npm test'
+      extra-verify-command: 'node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null'
+
+  security-hygiene:
+    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
+    with:
+      run-npm-audit: true
