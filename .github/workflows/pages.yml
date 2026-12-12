@@ -41,7 +41,7 @@ jobs:
           node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { renderMissionControlHtml } from './src/ui/dashboard.ts'; writeFileSync('dist-pages/index.html', renderMissionControlHtml('superhypersource/super-cli', { mode: 'demo' }), 'utf8');"
 
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
