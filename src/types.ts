@@ -21,12 +21,36 @@ export interface SecretFinding {
   preview: string;
 }
 
+export interface SecretScanOptions {
+  maxDepth?: number;
+  maxFiles?: number;
+  maxFileBytes?: number;
+}
+
+export interface SecretScanLimits {
+  maxDepth: number;
+  maxFiles: number;
+  maxFileBytes: number;
+}
+
+export interface SecretScanSkippedByReason {
+  maxDepth: number;
+  maxFiles: number;
+  maxFileBytes: number;
+  symlinkLoop: number;
+  unreadable: number;
+}
+
 export interface SecretScanReport {
   targetDir: string;
   backend: RuntimeBackendId;
   filesScanned: number;
   findings: SecretFinding[];
   passed: boolean;
+  limits: SecretScanLimits;
+  truncated: boolean;
+  skippedFiles: number;
+  skippedByReason: SecretScanSkippedByReason;
 }
 
 export interface DoctorCheck {
@@ -69,24 +93,95 @@ export interface MeshReport {
   nextActions: string[];
 }
 
+export interface ReaFinding {
+  id: string;
+  source: string;
+  severity: "error" | "warning";
+  message: string;
+  fixable?: boolean;
+  remediation?: string;
+}
+
+export interface ReaEngineerAction {
+  findingId: string;
+  action: string;
+  applied: boolean;
+  reversible: boolean;
+  detail: string;
+}
+
+export interface ReaIterationTrace {
+  iteration: number;
+  startedAt: string;
+  durationMs: number;
+  research: {
+    findingCount: number;
+    findings: ReaFinding[];
+    nextActions: string[];
+  };
+  engineer: {
+    attempted: boolean;
+    actions: ReaEngineerAction[];
+  };
+  audit: {
+    passed: boolean;
+    remainingFindings: number;
+    findingSignature: string;
+  };
+}
+
+export type ReaStopReason =
+  | "passed"
+  | "max_iterations"
+  | "timeout"
+  | "no_progress"
+  | "no_remediation_available";
+
+export interface ReaLoopReport<TAudit = unknown> {
+  passed: boolean;
+  iterationsRun: number;
+  maxIterations: number;
+  timeoutMs: number;
+  elapsedMs: number;
+  stopReason: ReaStopReason;
+  trace: ReaIterationTrace[];
+  finalAudit: TAudit;
+}
+
 export interface VerifyReport {
   targetDir: string;
   doctor: DoctorReport;
   secretScan: SecretScanReport;
   mesh: MeshReport;
+  rea?: ReaLoopReport<unknown>;
 }
 
 export interface RuntimeBackend {
   readonly id: RuntimeBackendId;
   getInfo(cwd: string): RuntimeInfo;
-  scanSecrets(targetDir: string): Promise<SecretScanReport>;
+  scanSecrets(targetDir: string, options?: SecretScanOptions): Promise<SecretScanReport>;
+}
+
+export interface ToolJsonSchemaProperty {
+  type: string;
+  description: string;
+  minimum?: number;
+  maximum?: number;
+  enum?: readonly (string | number | boolean)[];
 }
 
 export interface ToolJsonSchema {
   type: "object";
-  properties: Record<string, { type: string; description: string }>;
+  properties: Record<string, ToolJsonSchemaProperty>;
   required?: string[];
   additionalProperties?: boolean;
+}
+
+export interface CommandRunnerOptions {
+  cwd?: string;
+  timeoutMs?: number;
+  maxBuffer?: number;
+  signal?: AbortSignal;
 }
 
 export interface ToolContext {
@@ -95,7 +190,7 @@ export interface ToolContext {
   commandRunner?: (
     cmd: string,
     args: string[],
-    cwd?: string,
+    cwdOrOptions?: string | CommandRunnerOptions,
   ) => Promise<{ stdout: string; stderr: string }>;
 }
 

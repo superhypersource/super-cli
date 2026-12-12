@@ -1,6 +1,11 @@
 import { createInterface } from "node:readline";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
-import { CORE_TOOLS, executeCoreTool, findToolByName } from "../core/tools.ts";
+import {
+  CORE_TOOLS,
+  executeCoreTool,
+  findToolByName,
+  ToolArgumentValidationError,
+} from "../core/tools.ts";
 import type {
   JsonRpcId,
   JsonRpcRequest,
@@ -96,12 +101,24 @@ export async function handleMcpMessage(
         return errorResponse(id, -32602, `Unknown or missing tool name: ${String(toolName)}`);
       }
       const rawArgs = params.arguments;
-      const toolArgs =
-        typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
-          ? (rawArgs as Record<string, unknown>)
-          : {};
+      if (
+        rawArgs !== undefined &&
+        (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
+      ) {
+        return errorResponse(id, -32602, "Tool arguments must be a JSON object");
+      }
+      const toolArgs = (rawArgs ?? {}) as Record<string, unknown>;
 
-      const result = await executeCoreTool(toolName, toolArgs, ctx);
+      let result;
+      try {
+        result = await executeCoreTool(toolName, toolArgs, ctx);
+      } catch (err) {
+        if (err instanceof ToolArgumentValidationError) {
+          return errorResponse(id, -32602, err.message, { errors: err.errors });
+        }
+        throw err;
+      }
+
       return okResponse(id, {
         content: [
           {

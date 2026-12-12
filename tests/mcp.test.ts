@@ -310,3 +310,72 @@ test("MCP stdio server processes lines sequentially and handles parse errors (-3
   assert.equal(responses[5].id, 4);
   assert.equal(responses[6].id, 5);
 });
+
+test("MCP tools/call rejects unknown properties, wrong argument types, and non-object arguments with -32602", async () => {
+  const ctx = makeContext();
+
+  const unknownFieldRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 101,
+      method: "tools/call",
+      params: { name: "super_status", arguments: { unexpected: true } },
+    },
+    ctx,
+  );
+  assert.equal(unknownFieldRes?.error?.code, -32602);
+  assert.match(unknownFieldRes?.error?.message ?? "", /unknown property "unexpected"/);
+
+  const wrongTypeRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 102,
+      method: "tools/call",
+      params: { name: "super_mesh", arguments: { strict: "yes" } },
+    },
+    ctx,
+  );
+  assert.equal(wrongTypeRes?.error?.code, -32602);
+  assert.match(wrongTypeRes?.error?.message ?? "", /property "strict" must be of type boolean/);
+
+  const nonObjectRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 103,
+      method: "tools/call",
+      params: { name: "super_doctor", arguments: ["not-an-object"] },
+    },
+    ctx,
+  );
+  assert.equal(nonObjectRes?.error?.code, -32602);
+
+  // super_forge with execute: true and no confirmToken must fail without running gh/node
+  let runnerCalled = false;
+  const unconfirmedForgeRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 104,
+      method: "tools/call",
+      params: { name: "super_forge", arguments: { sector: "retail", execute: true } },
+    },
+    {
+      ...ctx,
+      commandRunner: async () => {
+        runnerCalled = true;
+        return { stdout: "[]", stderr: "" };
+      },
+    },
+  );
+  assert.equal(runnerCalled, false);
+  const forgeResult = unconfirmedForgeRes?.result as {
+    isError: boolean;
+    content: Array<{ text: string }>;
+  };
+  assert.equal(forgeResult.isError, true);
+  const parsedForge = JSON.parse(forgeResult.content[0].text) as {
+    ok: boolean;
+    data: { errorCode: string };
+  };
+  assert.equal(parsedForge.ok, false);
+  assert.equal(parsedForge.data.errorCode, "APPROVAL_REQUIRED");
+});

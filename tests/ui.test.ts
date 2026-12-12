@@ -133,7 +133,7 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
     });
     assert.equal(initRes.status, 200);
     const initJson = (await initRes.json()) as { result: { protocolVersion: string } };
-    assert.equal(initJson.result.protocolVersion, "2024-11-05");
+    assert.equal(initJson.result.protocolVersion, "2025-03-26");
 
     // tools/list returns all 6 CORE_TOOLS with inputSchema
     const toolsRes = await fetch(`${baseUrl}/api/mcp`, {
@@ -231,5 +231,53 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
   assert.ok(demoHtml.includes("super://runtime"));
   for (const tool of CORE_TOOLS) {
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
+  }
+});
+
+test("UI server returns HTTP 400 on invalid /api/run arguments and HTTP 500 on unexpected backend errors", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const failingBackend = {
+    ...createRuntimeBackend(),
+    async scanSecrets() {
+      throw new Error("Simulated backend crash");
+    },
+  };
+  const server = createUiServer({
+    cwd: repoRoot,
+    backend: failingBackend,
+  });
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // HTTP 400 for schema validation error (unknown property)
+    const badArgsRes = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tool: "super_status", arguments: { invalidField: 123 } }),
+    });
+    assert.equal(badArgsRes.status, 400);
+    const badArgsJson = (await badArgsRes.json()) as { ok: boolean; error: string };
+    assert.equal(badArgsJson.ok, false);
+    assert.match(badArgsJson.error, /unknown property "invalidField"/);
+
+    // HTTP 500 for unexpected internal backend error
+    const crashRes = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tool: "super_secret_scan", arguments: {} }),
+    });
+    assert.equal(crashRes.status, 500);
+    const crashJson = (await crashRes.json()) as { ok: boolean; error: string };
+    assert.equal(crashJson.ok, false);
+    assert.match(crashJson.error, /Simulated backend crash/);
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }
 });

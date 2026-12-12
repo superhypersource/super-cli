@@ -1,13 +1,112 @@
 import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { runForgePipeline } from "./forge.ts";
+import { ForgePipelineError, runForgePipeline } from "./forge.ts";
+import {
+  HARD_MAX_REA_ITERATIONS,
+  HARD_MAX_REA_TIMEOUT_MS,
+  remediateLocalManifestoFindings,
+  runReaLoop,
+} from "./rea.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
   DoctorReport,
+  MeshReport,
+  ReaFinding,
+  SecretScanOptions,
+  SecretScanReport,
   ToolContext,
   ToolExecutionResult,
+  ToolJsonSchema,
 } from "../types.ts";
+
+export class ToolArgumentValidationError extends Error {
+  readonly toolName: string;
+  readonly errors: string[];
+
+  constructor(toolName: string, errors: string[]) {
+    super(`Invalid arguments for ${toolName}: ${errors.join("; ")}`);
+    this.name = "ToolArgumentValidationError";
+    this.toolName = toolName;
+    this.errors = errors;
+  }
+}
+
+export function validateToolArguments(
+  toolName: string,
+  schema: ToolJsonSchema,
+  args: unknown,
+): Record<string, unknown> {
+  if (typeof args !== "object" || args === null || Array.isArray(args)) {
+    throw new ToolArgumentValidationError(toolName, ["arguments must be a JSON object"]);
+  }
+
+  const record = args as Record<string, unknown>;
+  const errors: string[] = [];
+  const props = schema.properties ?? {};
+
+  if (Array.isArray(schema.required)) {
+    for (const reqKey of schema.required) {
+      if (!(reqKey in record) || record[reqKey] === undefined) {
+        errors.push(`missing required property "${reqKey}"`);
+      }
+    }
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) continue;
+    const propSchema = props[key];
+    if (!propSchema) {
+      if (schema.additionalProperties === false) {
+        errors.push(`unknown property "${key}"`);
+      }
+      continue;
+    }
+
+    const expectedType = propSchema.type;
+    let typeOk = true;
+    if (expectedType === "string") {
+      typeOk = typeof value === "string";
+    } else if (expectedType === "boolean") {
+      typeOk = typeof value === "boolean";
+    } else if (expectedType === "number") {
+      typeOk = typeof value === "number" && Number.isFinite(value);
+    } else if (expectedType === "integer") {
+      typeOk = typeof value === "number" && Number.isInteger(value);
+    } else if (expectedType === "array") {
+      typeOk = Array.isArray(value);
+    } else if (expectedType === "object") {
+      typeOk = typeof value === "object" && value !== null && !Array.isArray(value);
+    }
+
+    if (!typeOk) {
+      errors.push(`property "${key}" must be of type ${expectedType}`);
+      continue;
+    }
+
+    if (typeof value === "number") {
+      if (typeof propSchema.minimum === "number" && value < propSchema.minimum) {
+        errors.push(`property "${key}" must be >= ${propSchema.minimum}`);
+      }
+      if (typeof propSchema.maximum === "number" && value > propSchema.maximum) {
+        errors.push(`property "${key}" must be <= ${propSchema.maximum}`);
+      }
+    }
+
+    if (
+      Array.isArray(propSchema.enum) &&
+      !propSchema.enum.includes(value as string | number | boolean)
+    ) {
+      errors.push(`property "${key}" must be one of: ${propSchema.enum.join(", ")}`);
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new ToolArgumentValidationError(toolName, errors);
+  }
+
+  return record;
+}
 
 const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: string[] }> = {
   "super-cli": {
@@ -226,17 +325,38 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           type: "string",
           description: "Target directory to scan for accidental secrets (defaults to current working directory).",
         },
+        maxDepth: {
+          type: "integer",
+          description: "Maximum directory traversal depth (default: 16).",
+          minimum: 0,
+        },
+        maxFiles: {
+          type: "integer",
+          description: "Maximum number of files to scan before truncating (default: 5000).",
+          minimum: 0,
+        },
+        maxFileBytes: {
+          type: "integer",
+          description: "Maximum single file size in bytes to read (default: 1048576).",
+          minimum: 0,
+        },
       },
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const report = await ctx.backend.scanSecrets(targetDir);
+      const scanOpts: SecretScanOptions = {
+        ...(typeof args.maxDepth === "number" ? { maxDepth: args.maxDepth } : {}),
+        ...(typeof args.maxFiles === "number" ? { maxFiles: args.maxFiles } : {}),
+        ...(typeof args.maxFileBytes === "number" ? { maxFileBytes: args.maxFileBytes } : {}),
+      };
+      const report = await ctx.backend.scanSecrets(targetDir, scanOpts);
+      const truncSuffix = report.truncated ? `, truncated (${report.skippedFiles} skipped)` : "";
       return {
         ok: report.passed,
         summary: report.passed
-          ? `Secret scan passed (${report.filesScanned} files scanned, 0 findings)`
-          : `Secret scan flagged ${report.findings.length} finding(s) across ${report.filesScanned} files`,
+          ? `Secret scan passed (${report.filesScanned} files scanned, 0 findings${truncSuffix})`
+          : `Secret scan flagged ${report.findings.length} finding(s) across ${report.filesScanned} files${truncSuffix}`,
         data: report,
       };
     },
@@ -336,7 +456,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_verify",
     cliCommand: "verify",
     description:
-      "Run super_doctor, super_secret_scan, and super_mesh together on a target repo or forged product.",
+      "Run super_doctor, super_secret_scan, and super_mesh together in a bounded REA (Research, Engineer, Audit) loop.",
     inputSchema: {
       type: "object",
       properties: {
@@ -348,18 +468,114 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           type: "string",
           description: "Optional super-oss organization root for mesh verification.",
         },
+        autoRemediate: {
+          type: "boolean",
+          description:
+            "When true, allow bounded local reversible Manifesto fixes (AGENTS.md, LICENSE, .gitignore, design/) during REA iterations.",
+        },
+        maxIterations: {
+          type: "integer",
+          description: `Maximum REA audit loop iterations (default: 3, hard cap: ${HARD_MAX_REA_ITERATIONS}).`,
+          minimum: 1,
+          maximum: HARD_MAX_REA_ITERATIONS,
+        },
+        timeoutMs: {
+          type: "integer",
+          description: `Wall-clock timeout in milliseconds for the REA loop (default: 15000, hard cap: ${HARD_MAX_REA_TIMEOUT_MS}).`,
+          minimum: 1,
+          maximum: HARD_MAX_REA_TIMEOUT_MS,
+        },
       },
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const [doctor, secretScan, mesh] = await Promise.all([
-        executeCoreTool("super_doctor", { path: targetDir }, ctx),
-        executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
-        executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
-      ]);
+      const autoRemediate = Boolean(args.autoRemediate);
+      const maxIterations = typeof args.maxIterations === "number" ? args.maxIterations : undefined;
+      const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
 
-      const allPassed = doctor.ok && secretScan.ok && mesh.ok;
+      interface VerifyAuditSnapshot {
+        doctor: ToolExecutionResult;
+        secretScan: ToolExecutionResult;
+        mesh: ToolExecutionResult;
+      }
+
+      const rea = await runReaLoop<VerifyAuditSnapshot>({
+        maxIterations,
+        timeoutMs,
+        autoRemediate,
+        research: async () => {
+          const [doctor, secretScan, mesh] = await Promise.all([
+            executeCoreTool("super_doctor", { path: targetDir }, ctx),
+            executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
+            executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
+          ]);
+
+          const doctorData = doctor.data as DoctorReport;
+          const scanData = secretScan.data as SecretScanReport;
+          const meshData = mesh.data as MeshReport;
+
+          const findings: ReaFinding[] = [];
+          for (const check of doctorData.checks) {
+            if (!check.ok) {
+              findings.push({
+                id: `doctor:missing:${check.name}`,
+                source: "doctor",
+                severity: "error",
+                message: `Missing Manifesto entry: ${check.name}`,
+                fixable: true,
+                remediation: check.remediation,
+              });
+            }
+          }
+          for (const finding of scanData.findings) {
+            findings.push({
+              id: `secret:${finding.file}:${finding.line}:${finding.rule}`,
+              source: "secretScan",
+              severity: "error",
+              message: `Secret finding (${finding.rule}) at ${finding.file}:${finding.line}`,
+              fixable: false,
+            });
+          }
+          if (!mesh.ok) {
+            findings.push({
+              id: `mesh:unhealthy:${meshData.mode}`,
+              source: "mesh",
+              severity: "error",
+              message: mesh.summary,
+              fixable: false,
+            });
+          }
+
+          const nextActions: string[] = [
+            ...doctorData.checks
+              .filter((c) => !c.ok && c.remediation)
+              .map((c) => c.remediation as string),
+            ...meshData.nextActions,
+          ];
+
+          return {
+            passed: doctor.ok && secretScan.ok && mesh.ok,
+            findings,
+            nextActions,
+            audit: { doctor, secretScan, mesh },
+          };
+        },
+        engineer: async (findings) => remediateLocalManifestoFindings(targetDir, findings),
+      });
+
+      const { doctor, secretScan, mesh } = rea.finalAudit;
+      const allPassed = rea.passed;
+      const reaSummaryReport = {
+        passed: rea.passed,
+        iterationsRun: rea.iterationsRun,
+        maxIterations: rea.maxIterations,
+        timeoutMs: rea.timeoutMs,
+        elapsedMs: rea.elapsedMs,
+        stopReason: rea.stopReason,
+        trace: rea.trace,
+      };
+
       return {
         ok: allPassed,
         summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: ${doctor.summary} | ${secretScan.summary} | ${mesh.summary}`,
@@ -368,6 +584,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           doctor: doctor.data,
           secretScan: secretScan.data,
           mesh: mesh.data,
+          rea: reaSummaryReport,
         },
       };
     },
@@ -376,7 +593,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_forge",
     cliCommand: "forge",
     description:
-      "Run the 4-stage SuperProduct Factory pipeline: (1) gh search MIT/Apache + hypergit fork, (2) repostitch assembly, (3) devstack-box containerize, (4) doctor/scan/mesh verify.",
+      "Run the 4-stage SuperProduct Factory pipeline with two-phase plan/confirmToken approval, path confinement, staging rollback, and REA verification.",
     inputSchema: {
       type: "object",
       properties: {
@@ -394,7 +611,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         },
         out: {
           type: "string",
-          description: "Output directory for forged product assembly and container files.",
+          description: "Output directory for forged product assembly and container files (confined within workspace root).",
         },
         path: {
           type: "string",
@@ -402,7 +619,30 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         },
         execute: {
           type: "boolean",
-          description: "When true, execute gh search/fork and devstack-box generation; otherwise return dry-run plan.",
+          description: "When true, execute gh search/fork and devstack-box generation (requires confirmToken from dry-run plan); otherwise return dry-run plan.",
+        },
+        confirmToken: {
+          type: "string",
+          description: "Short-lived approval token returned by dry-run planning; required when execute is true.",
+        },
+        allowOverwrite: {
+          type: "boolean",
+          description: "When true, explicitly permit overwriting an existing non-empty output directory.",
+        },
+        autoRemediate: {
+          type: "boolean",
+          description: "When true, allow bounded local Manifesto remediation during post-execution REA verification.",
+        },
+        maxIterations: {
+          type: "integer",
+          description: `Maximum REA verification loop iterations (default: 3, hard cap: ${HARD_MAX_REA_ITERATIONS}).`,
+          minimum: 1,
+          maximum: HARD_MAX_REA_ITERATIONS,
+        },
+        commandTimeoutMs: {
+          type: "integer",
+          description: "Subprocess timeout in milliseconds for gh/node commands (default: 30000).",
+          minimum: 1,
         },
       },
       additionalProperties: false,
@@ -431,7 +671,11 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       const requestedExecute = Boolean(args.execute);
       const requestedOutDir =
         typeof args.out === "string" ? resolve(ctx.cwd, args.out) : undefined;
+      const sectorLabel = typeof args.sector === "string" ? args.sector : "retail";
+      const autoRemediate = Boolean(args.autoRemediate);
+      const maxIterations = typeof args.maxIterations === "number" ? args.maxIterations : undefined;
 
+      let stagedVerifyResult: ToolExecutionResult | null = null;
       let forgeReport: Awaited<ReturnType<typeof runForgePipeline>>;
       try {
         forgeReport = await runForgePipeline(
@@ -441,18 +685,55 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             brand: typeof args.brand === "string" ? args.brand : undefined,
             outDir: requestedOutDir,
             orgRoot,
+            workspaceRoot: orgRoot,
             execute: requestedExecute,
+            confirmToken: typeof args.confirmToken === "string" ? args.confirmToken : undefined,
+            allowOverwrite: Boolean(args.allowOverwrite),
+            commandTimeoutMs:
+              typeof args.commandTimeoutMs === "number" ? args.commandTimeoutMs : undefined,
+            verifyStaged:
+              requestedExecute && requestedOutDir
+                ? async (stagedDir: string) => {
+                    const res = await executeCoreTool(
+                      "super_verify",
+                      {
+                        path: stagedDir,
+                        orgRoot,
+                        ...(autoRemediate ? { autoRemediate: true } : {}),
+                        ...(maxIterations !== undefined ? { maxIterations } : {}),
+                      },
+                      ctx,
+                    );
+                    stagedVerifyResult = res;
+                    return { ok: res.ok, summary: res.summary, data: res.data };
+                  }
+                : undefined,
           },
           ctx.commandRunner,
         );
       } catch (err) {
+        if (err instanceof ForgePipelineError) {
+          return {
+            ok: false,
+            summary: `Forge [failed:${err.code}] (${sectorLabel}) -> ${err.message}`,
+            data: {
+              ...(err.report ?? {
+                mode: requestedExecute ? "executed" : "dry-run",
+                sector: sectorLabel,
+              }),
+              error: err.message,
+              errorCode: err.code,
+              failedStage: err.stage,
+            },
+          };
+        }
         const message = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
-          summary: `Forge [failed] (${typeof args.sector === "string" ? args.sector : "retail"}) -> ${message}`,
+          summary: `Forge [failed] (${sectorLabel}) -> ${message}`,
           data: {
             mode: requestedExecute ? "executed" : "dry-run",
-            sector: typeof args.sector === "string" ? args.sector : "retail",
+            sector: sectorLabel,
             error: message,
           },
         };
@@ -469,16 +750,25 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           ? forgeReport.stages.containerize.outputDir
           : defaultVerifyTarget;
 
-      const verify = await executeCoreTool(
-        "super_verify",
-        { path: verifyTarget, orgRoot },
-        ctx,
-      );
+      const verify =
+        stagedVerifyResult ??
+        (await executeCoreTool(
+          "super_verify",
+          {
+            path: verifyTarget,
+            orgRoot,
+            ...(autoRemediate ? { autoRemediate: true } : {}),
+            ...(maxIterations !== undefined ? { maxIterations } : {}),
+          },
+          ctx,
+        ));
 
-      const discoverOk = forgeReport.stages.discoverAndFork.forkTargets.every(
-        (target) =>
-          !target.status.startsWith("skipped:") && !target.status.startsWith("failed"),
-      );
+      const discoverOk =
+        !forgeReport.stages.discoverAndFork.error &&
+        forgeReport.stages.discoverAndFork.forkTargets.every(
+          (target) =>
+            !target.status.startsWith("skipped:") && !target.status.startsWith("failed"),
+        );
       const containerizeOk =
         !requestedExecute ||
         !requestedOutDir ||
@@ -515,5 +805,6 @@ export async function executeCoreTool(
   if (!tool) {
     throw new Error(`Unknown tool: ${name}`);
   }
-  return tool.execute(args, ctx);
+  const validated = validateToolArguments(tool.name, tool.inputSchema, args);
+  return tool.execute(validated, ctx);
 }

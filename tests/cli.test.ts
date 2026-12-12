@@ -406,3 +406,44 @@ test("runCli status default terminal output preserves single-line summary", asyn
   assert.match(out[0], /^super-cli v/);
   assert.ok(!out[0].includes("\n"));
 });
+
+test("scanSecrets enforces maxDepth, maxFiles, maxFileBytes, and symlink loop protection", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-bounds-"));
+  try {
+    const awsKey = ["AKIA", "1234567890ABCDEF"].join("");
+    await writeFile(join(tempDir, "a.txt"), "clean\n", "utf8");
+    await writeFile(join(tempDir, "b.txt"), "clean\n", "utf8");
+    await writeFile(join(tempDir, "large.txt"), `${"x".repeat(200)}\nKEY=${awsKey}\n`, "utf8");
+    await mkdir(join(tempDir, "sub", "deep"), { recursive: true });
+    await writeFile(join(tempDir, "sub", "deep", "nested.txt"), `KEY=${awsKey}\n`, "utf8");
+    await symlink(tempDir, join(tempDir, "loop-back"));
+
+    // 1. maxDepth + symlink loop
+    const depthReport = await createRuntimeBackend().scanSecrets(tempDir, { maxDepth: 1 });
+    assert.equal(depthReport.limits.maxDepth, 1);
+    assert.equal(depthReport.truncated, true);
+    assert.ok(depthReport.skippedByReason.maxDepth >= 1);
+    assert.ok(depthReport.skippedByReason.symlinkLoop >= 1);
+    assert.ok(depthReport.skippedFiles >= 2);
+
+    // 2. maxFileBytes skips large.txt before reading
+    const bytesReport = await createRuntimeBackend().scanSecrets(tempDir, {
+      maxDepth: 0,
+      maxFileBytes: 64,
+    });
+    assert.equal(bytesReport.passed, true);
+    assert.equal(bytesReport.truncated, true);
+    assert.equal(bytesReport.skippedByReason.maxFileBytes, 1);
+
+    // 3. maxFiles caps total collected files
+    const filesReport = await createRuntimeBackend().scanSecrets(tempDir, {
+      maxDepth: 0,
+      maxFiles: 1,
+    });
+    assert.equal(filesReport.filesScanned, 1);
+    assert.equal(filesReport.truncated, true);
+    assert.ok(filesReport.skippedByReason.maxFiles >= 2);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});

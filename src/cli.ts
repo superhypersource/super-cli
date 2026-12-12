@@ -2,7 +2,12 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
-import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
+import {
+  CORE_TOOLS,
+  executeCoreTool,
+  findToolByCliCommand,
+  ToolArgumentValidationError,
+} from "./core/tools.ts";
 import { startMcpStdioServer } from "./mcp/server.ts";
 import { startUiServer } from "./ui/server.ts";
 import type {
@@ -21,12 +26,16 @@ export interface ParsedCliArgs {
   version: boolean;
   execute: boolean;
   strict: boolean;
+  allowOverwrite: boolean;
+  autoRemediate: boolean;
   path?: string;
   port?: number;
   sector?: string;
   query?: string;
   brand?: string;
   out?: string;
+  confirmToken?: string;
+  maxIterations?: number;
 }
 
 export interface CliIo {
@@ -43,6 +52,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     version: false,
     execute: false,
     strict: false,
+    allowOverwrite: false,
+    autoRemediate: false,
   };
 
   let commandSet = false;
@@ -58,6 +69,25 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.execute = true;
     } else if (token === "--strict") {
       parsed.strict = true;
+    } else if (token === "--allow-overwrite") {
+      parsed.allowOverwrite = true;
+    } else if (token === "--auto-remediate") {
+      parsed.autoRemediate = true;
+    } else if (token === "--confirm-token") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error(`Flag ${token} requires a confirmation token value.`);
+      }
+      parsed.confirmToken = next;
+      i += 1;
+    } else if (token === "--max-iterations") {
+      const next = argv[i + 1];
+      const parsedMax = Number(next);
+      if (!next || !Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 5) {
+        throw new Error(`Flag ${token} requires an integer between 1 and 5.`);
+      }
+      parsed.maxIterations = parsedMax;
+      i += 1;
     } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -116,7 +146,11 @@ export function formatHelpText(): string {
     "  --query <text>     GitHub search query override for `forge`",
     "  --brand <name>     White-label brand name for `forge`",
     "  --out <dir>        Output directory for `forge`",
-    "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
+    "  --execute          Run live gh search/fork and devstack-box generation in `forge` (requires --confirm-token)",
+    "  --confirm-token    Approval token from `forge` dry-run plan required with --execute",
+    "  --allow-overwrite  Explicitly allow overwriting a non-empty --out directory in `forge`",
+    "  --auto-remediate   Enable bounded local Manifesto fixes during `verify`/`forge` REA loop",
+    "  --max-iterations   Maximum REA audit loop iterations (1-5, default: 3)",
     "  --strict           Require multi-node MCP mesh validation in `mesh`",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
@@ -285,14 +319,29 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   const toolArgs: Record<string, unknown> = {};
-  if (args.path) toolArgs.path = args.path;
+  const allowedProps = tool.inputSchema.properties;
+  if (args.path && "path" in allowedProps) toolArgs.path = args.path;
   if (args.sector) toolArgs.sector = args.sector;
   if (args.query) toolArgs.query = args.query;
   if (args.brand) toolArgs.brand = args.brand;
   if (args.out) toolArgs.out = args.out;
   if (args.execute) toolArgs.execute = true;
+  if (args.confirmToken) toolArgs.confirmToken = args.confirmToken;
+  if (args.allowOverwrite) toolArgs.allowOverwrite = true;
+  if (args.autoRemediate) toolArgs.autoRemediate = true;
+  if (args.maxIterations !== undefined) toolArgs.maxIterations = args.maxIterations;
   if (args.strict) toolArgs.strict = true;
-  const result = await tool.execute(toolArgs, ctx);
+
+  let result: ToolExecutionResult;
+  try {
+    result = await executeCoreTool(tool.name, toolArgs, ctx);
+  } catch (err) {
+    if (err instanceof ToolArgumentValidationError) {
+      io.stderr(err.message);
+      return 2;
+    }
+    throw err;
+  }
 
   if (args.json) {
     io.stdout(JSON.stringify(result, null, 2));

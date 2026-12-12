@@ -1,5 +1,6 @@
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS } from "../core/tools.ts";
+import { MCP_PROTOCOL_VERSION } from "../mcp/server.ts";
 export type MissionControlMode = "live" | "demo";
 
 export interface RenderMissionControlOptions {
@@ -165,7 +166,7 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
           jsonrpc: '2.0',
           id,
           result: {
-            protocolVersion: '2024-11-05',
+            protocolVersion: '${MCP_PROTOCOL_VERSION}',
             capabilities: { tools: {}, resources: {} },
             serverInfo: { name: '${cliName}', version: '${cliVersion}' }
           }
@@ -1312,9 +1313,11 @@ export function renderMissionControlHtml(
 
       if (!res.ok) {
         const rpcErr = parsed && parsed.error;
-        const msg = rpcErr
-          ? (rpcErr.message || ('JSON-RPC error ' + rpcErr.code))
-          : (rawText || ('Request failed with HTTP ' + res.status));
+        const msg = typeof rpcErr === 'string'
+          ? rpcErr
+          : (rpcErr && typeof rpcErr === 'object'
+              ? (rpcErr.message || ('JSON-RPC error ' + rpcErr.code))
+              : (rawText || ('Request failed with HTTP ' + res.status)));
         return {
           ok: false,
           httpStatus: res.status,
@@ -1939,7 +1942,7 @@ export function renderMissionControlHtml(
         id: nextRpcId(),
         method: 'initialize',
         params: {
-          protocolVersion: '2024-11-05',
+          protocolVersion: '${MCP_PROTOCOL_VERSION}',
           capabilities: {},
           clientInfo: { name: 'super-cli-mission-control', version: '${CLI_VERSION}' }
         }
@@ -2015,8 +2018,11 @@ export function renderMissionControlHtml(
         document.getElementById('stat-backend').textContent = d.backend;
         document.getElementById('backend-pill').textContent = d.backend;
       } else if (!statusOut.ok) {
-        document.getElementById('stat-backend').textContent = 'ERROR';
+        document.getElementById('stat-backend').textContent = statusOut.errorCode || 'ERROR';
         document.getElementById('stat-backend').style.color = 'var(--rose)';
+        const backendPill = document.getElementById('backend-pill');
+        backendPill.textContent = statusOut.errorCode || 'ERROR';
+        backendPill.className = 'pill pill-rose';
       }
 
       const doctorBadge = document.getElementById('doctor-badge');

@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { executeCoreTool, findToolByName } from "../core/tools.ts";
+import { executeCoreTool, findToolByName, ToolArgumentValidationError } from "../core/tools.ts";
 import { handleMcpMessage } from "../mcp/server.ts";
 import type { ToolContext } from "../types.ts";
 import { renderMissionControlHtml } from "./dashboard.ts";
@@ -31,23 +31,41 @@ export function createUiServer(ctx: ToolContext): Server {
     }
 
     if (method === "POST" && pathname === "/api/run") {
+      let body: Record<string, unknown>;
       try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const toolName = typeof body.tool === "string" ? body.tool : "";
-        if (!findToolByName(toolName)) {
-          sendJson(res, 400, { ok: false, error: `Unknown tool: ${toolName}` });
-          return;
-        }
-        const args =
-          typeof body.arguments === "object" && body.arguments !== null && !Array.isArray(body.arguments)
-            ? (body.arguments as Record<string, unknown>)
-            : {};
-        const result = await executeCoreTool(toolName, args, ctx);
-        sendJson(res, 200, result);
+        body = (await readJsonBody(req)) as Record<string, unknown>;
       } catch (err) {
         sendJson(res, 400, {
           ok: false,
-          error: err instanceof Error ? err.message : "Invalid request",
+          error: err instanceof Error ? err.message : "Invalid JSON request",
+        });
+        return;
+      }
+
+      const toolName = typeof body.tool === "string" ? body.tool : "";
+      if (!findToolByName(toolName)) {
+        sendJson(res, 400, { ok: false, error: `Unknown tool: ${toolName}` });
+        return;
+      }
+      if (
+        body.arguments !== undefined &&
+        (typeof body.arguments !== "object" || body.arguments === null || Array.isArray(body.arguments))
+      ) {
+        sendJson(res, 400, { ok: false, error: "Field \"arguments\" must be a JSON object" });
+        return;
+      }
+      const args = (body.arguments ?? {}) as Record<string, unknown>;
+      try {
+        const result = await executeCoreTool(toolName, args, ctx);
+        sendJson(res, 200, result);
+      } catch (err) {
+        if (err instanceof ToolArgumentValidationError) {
+          sendJson(res, 400, { ok: false, error: err.message, errors: err.errors });
+          return;
+        }
+        sendJson(res, 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : "Internal server error",
         });
       }
       return;
