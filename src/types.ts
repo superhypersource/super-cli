@@ -93,6 +93,11 @@ export interface ToolContext {
   cwd: string;
   backend: RuntimeBackend;
   allowedBaseDir?: string;
+  commandRunner?: (
+    cmd: string,
+    args: string[],
+    cwd?: string,
+  ) => Promise<{ stdout: string; stderr: string }>;
 }
 
 export interface ToolExecutionResult {
