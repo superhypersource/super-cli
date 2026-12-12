@@ -168,7 +168,7 @@ export function createRuntimeBackend(): RuntimeBackend {
         symlinkLoop: 0,
         unreadable: 0,
       };
-      const rootReal = await realpath(targetDir).catch(() => resolve(targetDir));
+      const rootReal = await realpath(targetDir);
       const state: CollectState = {
         files: [],
         limits,

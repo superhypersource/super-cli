@@ -28,6 +28,7 @@ export interface ParsedCliArgs {
   strict: boolean;
   allowOverwrite: boolean;
   autoRemediate: boolean;
+  probe: boolean;
   path?: string;
   port?: number;
   sector?: string;
@@ -54,6 +55,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     strict: false,
     allowOverwrite: false,
     autoRemediate: false,
+    probe: false,
   };
 
   let commandSet = false;
@@ -73,6 +75,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.allowOverwrite = true;
     } else if (token === "--auto-remediate") {
       parsed.autoRemediate = true;
+    } else if (token === "--probe") {
+      parsed.probe = true;
     } else if (token === "--confirm-token") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -152,6 +156,7 @@ export function formatHelpText(): string {
     "  --auto-remediate   Enable bounded local Manifesto fixes during `verify`/`forge` REA loop",
     "  --max-iterations   Maximum REA audit loop iterations (1-5, default: 3)",
     "  --strict           Require multi-node MCP mesh validation in `mesh`",
+    "  --probe            Perform live stdio MCP 2025-03-26 handshakes in `mesh`",
     "  --json             Emit structured JSON output",
     "  --version, -v      Print version",
     "  --help, -h         Show this help message",
@@ -331,6 +336,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.autoRemediate) toolArgs.autoRemediate = true;
   if (args.maxIterations !== undefined) toolArgs.maxIterations = args.maxIterations;
   if (args.strict) toolArgs.strict = true;
+  if (args.probe) toolArgs.probe = true;
 
   let result: ToolExecutionResult;
   try {
@@ -340,7 +346,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       io.stderr(err.message);
       return 2;
     }
-    throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    if (args.json) {
+      io.stdout(JSON.stringify({ ok: false, summary: message, error: message }, null, 2));
+    } else {
+      io.stderr(`Error: ${message}`);
+    }
+    return 1;
   }
 
   if (args.json) {

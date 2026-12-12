@@ -4,8 +4,13 @@ import { access, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { CommandRunnerOptions } from "../types.ts";
+import { isPathWithinBase, resolveRealPath } from "./paths.ts";
 
 export type { CommandRunnerOptions };
+
+function sanitizeEnvValue(value: string): string {
+  return value.replace(/[\r\n]+/g, "");
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -390,7 +395,8 @@ export async function createForgePlan(input: ForgeInput): Promise<{
 }> {
   const blueprint = findSectorBlueprint(input.sector);
   const query = (input.query || blueprint.searchQuery).trim();
-  const brandName = (input.brand || `${blueprint.id}-studio`).trim();
+  const brandName =
+    sanitizeEnvValue(input.brand || `${blueprint.id}-studio`).trim() || `${blueprint.id}-studio`;
   const slug =
     brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
   const allowOverwrite = Boolean(input.allowOverwrite);
@@ -406,7 +412,6 @@ export async function createForgePlan(input: ForgeInput): Promise<{
   const searchArgs = [
     "search",
     "repos",
-    query,
     "--license",
     "mit",
     "--license",
@@ -417,6 +422,8 @@ export async function createForgePlan(input: ForgeInput): Promise<{
     "5",
     "--json",
     "fullName,license,stargazersCount,url",
+    "--",
+    query,
   ];
   const searchCommand = `gh ${searchArgs.join(" ")}`;
   const forkCommandTemplate = "gh repo fork <owner/repo> --org superhypersource --clone=false";
@@ -574,16 +581,17 @@ export async function runForgePipeline(
     );
   }
 
-  const invokeRunner = (cmd: string, args: string[]) => {
+  const invokeRunner = (cmd: string, args: string[], cwdOverride?: string) => {
+    const cwd = cwdOverride ?? input.orgRoot;
     if (runner === defaultCommandRunner) {
       return runner(cmd, args, {
-        cwd: input.orgRoot,
+        cwd,
         timeoutMs: input.commandTimeoutMs,
         maxBuffer: input.commandMaxBuffer,
         signal: input.signal,
       });
     }
-    return runner(cmd, args, input.orgRoot);
+    return runner(cmd, args, cwd);
   };
 
   // Stage 1: Discover permissive repos & fork
@@ -683,6 +691,25 @@ export async function runForgePipeline(
       }
     }
 
+    const realOrgRoot = await resolveRealPath(input.orgRoot);
+    const realDevstackCli = await resolveRealPath(devstackCli);
+    if (!isPathWithinBase(realDevstackCli, realOrgRoot)) {
+      const message = `Invalid devstack CLI path: "${realDevstackCli}" resolves outside organization root "${realOrgRoot}".`;
+      throw new ForgePipelineError(
+        "PATH_OUTSIDE_WORKSPACE",
+        "containerize",
+        message,
+        buildPartialReport({
+          containerizeError: message,
+          rollback: {
+            rolledBackStaging: false,
+            targetOutDirClean: true,
+            completedRemoteForks,
+            manualCleanupCommands: buildManualCleanupCommands(completedRemoteForks),
+          },
+        }),
+      );
+    }
     const targetParent = dirname(targetOutDir);
     const targetName = basename(targetOutDir);
     await mkdir(targetParent, { recursive: true });
@@ -715,13 +742,13 @@ export async function runForgePipeline(
       await writeFile(
         resolve(stagingDir, ".env.example"),
         Object.entries(whiteLabelEnv)
-          .map(([k, v]) => `${k}=${v}`)
+          .map(([k, v]) => `${k}=${sanitizeEnvValue(v)}`)
           .join("\n") + "\n",
         "utf8",
       );
 
       const devstackArgs = [
-        devstackCli,
+        realDevstackCli,
         "--pack",
         blueprint.devstackPack,
         "--brand",
@@ -732,7 +759,7 @@ export async function runForgePipeline(
         stagingParent,
         ...(allowOverwrite ? ["--force"] : []),
       ];
-      await invokeRunner("node", devstackArgs);
+      await invokeRunner("node", devstackArgs, realOrgRoot);
 
       if (input.verifyStaged) {
         const stagedVerify = await input.verifyStaged(stagingDir);
