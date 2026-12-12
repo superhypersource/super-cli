@@ -17,7 +17,7 @@
     "scan": "node ./src/cli.ts scan"
   },
   "devDependencies": {
-    "@types/node": "^22.18.0",
+    "@types/node": "^26.6.11",
     "typescript": "^5.8.3"
   },
   "engines": {
