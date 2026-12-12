@@ -432,7 +432,7 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
     };
     assert.equal(resReadJson.result.contents[0].uri, "super://runtime");
     const runtimeMeta = JSON.parse(resReadJson.result.contents[0].text) as { backend: string };
-    assert.equal(runtimeMeta.backend, "phase1-ts");
+    assert.equal(runtimeMeta.backend, createRuntimeBackend().id);
 
     // Invalid JSON returns HTTP 400 parse error
     const badJsonRes = await fetch(`${baseUrl}/api/mcp`, {

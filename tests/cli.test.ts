@@ -41,7 +41,7 @@ test("runCli status --json returns runtime metadata", async () => {
   assert.equal(err.length, 0);
   const payload = JSON.parse(out.join("\n"));
   assert.equal(payload.ok, true);
-  assert.equal(payload.data.backend, "phase1-ts");
+  assert.equal(payload.data.backend, createRuntimeBackend().id);
 });
 
 test("runCli doctor passes on super-cli repo", async () => {
@@ -101,9 +101,10 @@ test("scanSecrets passes on clean files with no findings", async () => {
     await writeFile(join(tempDir, "a.ts"), "export const a = 1;\nexport const b = 2;\n", "utf8");
     await writeFile(join(tempDir, "b.md"), "# Clean docs\nNothing sensitive here.\n", "utf8");
 
-    const report = await createRuntimeBackend().scanSecrets(tempDir);
+    const backend = createRuntimeBackend();
+    const report = await backend.scanSecrets(tempDir);
     assert.equal(report.targetDir, tempDir);
-    assert.equal(report.backend, "phase1-ts");
+    assert.equal(report.backend, backend.id);
     assert.equal(report.filesScanned, 2);
     assert.equal(report.passed, true);
     assert.deepEqual(report.findings, []);
@@ -112,7 +113,7 @@ test("scanSecrets passes on clean files with no findings", async () => {
   }
 });
 
-test("scanSecrets detects all five SECRET_RULES patterns with redacted previews", async () => {
+test("scanSecrets detects all six SECRET_RULES patterns with redacted previews", async () => {
   const tempDir = await mkdtemp(join(tmpdir(), "super-cli-scan-rules-"));
   try {
     const cases = [
@@ -120,31 +121,42 @@ test("scanSecrets detects all five SECRET_RULES patterns with redacted previews"
         file: "01-github.txt",
         rule: "github-token",
         token: ["ghp", "ExampleSecretTokenValue123456"].join("_"),
+        contentLine: (token: string) => `value=${token}`,
       },
       {
         file: "02-aws.txt",
         rule: "aws-access-key",
         token: ["AKIA", "1234567890ABCDEF"].join(""),
+        contentLine: (token: string) => `value=${token}`,
       },
       {
-        file: "03-key.txt",
-        rule: "private-key-header",
-        token: ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" "),
+        file: "03-stripe.txt",
+        rule: "stripe-live-key",
+        token: ["sk_live_", "9988776655AaBbCcDdEeFfGg"].join(""),
+        contentLine: (token: string) => `value=${token}`,
       },
       {
         file: "04-google.txt",
         rule: "google-api-key",
         token: ["AIza", "SyAbCdEfGhIjKlMnOpQrStUvWxYz0123456"].join(""),
+        contentLine: (token: string) => `value=${token}`,
       },
       {
-        file: "05-bearer.txt",
-        rule: "generic-bearer-secret",
-        token: ["sk", "1234567890abcdefghijklmnop"].join("-"),
+        file: "05-key.txt",
+        rule: "private-key-header",
+        token: ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" "),
+        contentLine: (token: string) => `value=${token}`,
+      },
+      {
+        file: "06-entropy.txt",
+        rule: "high-entropy-credential",
+        token: ["k9LmN2pQrS", "5tUvW8xYzA", "3bCdEfGhIj"].join(""),
+        contentLine: (token: string) => `AUTH_TOKEN="${token}"`,
       },
     ];
 
     for (const item of cases) {
-      await writeFile(join(tempDir, item.file), `line1\nvalue=${item.token}\nline3\n`, "utf8");
+      await writeFile(join(tempDir, item.file), `line1\n${item.contentLine(item.token)}\nline3\n`, "utf8");
     }
 
     const report = await createRuntimeBackend().scanSecrets(tempDir);
@@ -157,7 +169,7 @@ test("scanSecrets detects all five SECRET_RULES patterns with redacted previews"
       assert.ok(finding, `Expected finding for ${item.file}`);
       assert.equal(finding.rule, item.rule);
       assert.equal(finding.line, 2);
-      assert.equal(finding.preview, `${item.token.slice(0, 4)}...${item.token.slice(-4)}`);
+      assert.equal(finding.preview, `${item.token.slice(0, 4)}****${item.token.slice(-4)}`);
       assert.ok(!finding.preview.includes(item.token));
     }
   } finally {
@@ -345,7 +357,7 @@ test("runCli scan default terminal output prints redacted findings on failure an
 
     assert.equal(failCode, 1);
     assert.match(failOutput, /Secret scan flagged 1 finding\(s\)/);
-    assert.match(failOutput, /\[FINDING\] sample\.txt:1 \[github-token\] ghp_\.\.\.3456/);
+    assert.match(failOutput, /\[FINDING\] sample\.txt:1 \[github-token\] ghp_\*\*\*\*3456/);
     assert.match(failOutput, /Fix:/);
     assert.ok(!failOutput.includes(synthetic));
   } finally {
@@ -407,7 +419,7 @@ test("runCli verify default terminal output renders doctor, secret scan, and mes
     assert.match(output, /\[PASS\] AGENTS\.md \(present\)/);
     assert.match(output, /\[FAIL\] LICENSE \(missing\)/);
     assert.match(output, /^Secret Scan:$/m);
-    assert.match(output, /\[FINDING\] leak\.txt:1 \[github-token\] ghp_\.\.\.7654/);
+    assert.match(output, /\[FINDING\] leak\.txt:1 \[github-token\] ghp_\*\*\*\*7654/);
     assert.ok(!output.includes(synthetic));
     assert.match(output, /^Neural Mesh:$/m);
     assert.match(output, /Next actions:/);

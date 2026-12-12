@@ -83,6 +83,10 @@ test("super-cli MCP server declares logging capability, emits notifications/prog
           targetDir: ".",
           backend: "phase1-ts" as const,
           filesScanned: 0,
+          scannedLines: 0,
+          criticalCount: 0,
+          highCount: 0,
+          warnCount: 0,
           findings: [],
           passed: true,
         };
