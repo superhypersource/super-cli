@@ -5,8 +5,13 @@ export type MissionControlMode = "live" | "demo";
 
 export interface RenderMissionControlOptions {
   mode?: MissionControlMode;
+  csrfToken?: string;
 }
 
+const SYNCED_TOKENS_CSS = readFileSync(
+  new URL("../../design/tokens.css", import.meta.url),
+  "utf8"
+);
 const DASHBOARD_CSS_URL = new URL("./dashboard.css", import.meta.url);
 
 function escapeHtml(input: string): string {
@@ -232,6 +237,7 @@ export function renderMissionControlHtml(
   const safeWorkspace = escapeHtml(defaultWorkspace);
   const safeTitle = escapeHtml(`${CLI_NAME} v${CLI_VERSION}`);
   const dashboardCss = readFileSync(DASHBOARD_CSS_URL, "utf8");
+  const safeCsrfToken = escapeHtml(options?.csrfToken ?? "");
   const demoScriptBlock = isDemo ? buildDemoRuntimeScript(CLI_NAME, CLI_VERSION) : "";
 
   return `<!DOCTYPE html>
@@ -239,6 +245,7 @@ export function renderMissionControlHtml(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="super-csrf-token" content="${safeCsrfToken}" />
   <title>${safeTitle} — Mission Control &amp; MCP Inspector</title>
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#10b981" />
@@ -253,6 +260,7 @@ export function renderMissionControlHtml(
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
+${SYNCED_TOKENS_CSS}
 ${dashboardCss}
   </style>
 </head>
@@ -505,6 +513,16 @@ ${dashboardCss}
     const mcpResourceMimeEl = document.getElementById('mcp-resource-mime');
     const mcpResourceLatencyEl = document.getElementById('mcp-resource-latency');
     const mcpResourceContentEl = document.getElementById('mcp-resource-content');
+    const csrfMetaEl = document.querySelector('meta[name="super-csrf-token"]');
+    const csrfToken = csrfMetaEl ? (csrfMetaEl.getAttribute('content') || '').trim() : '';
+
+    function buildApiHeaders() {
+      const headers = { 'Content-Type': 'application/json' };
+      if (csrfToken) {
+        headers['X-Super-CSRF-Token'] = csrfToken;
+      }
+      return headers;
+    }
 
     function nextRpcId() {
       const id = rpcIdCounter;
@@ -571,7 +589,7 @@ ${dashboardCss}
       try {
         res = await fetch('/api/mcp', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildApiHeaders(),
           body: JSON.stringify(payload)
         });
       } catch (err) {
@@ -632,7 +650,7 @@ ${dashboardCss}
       try {
         const res = await fetch('/api/run', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildApiHeaders(),
           body: JSON.stringify({ tool, arguments: args })
         });
         const text = await res.text();

@@ -1,58 +1,35 @@
 :root {
-  /* Surface & Border Colors */
-  --bg-void: #06080c;
-  --bg-card: #0c1017;
-  --bg-elevated: #131a24;
-  --bg-topbar: rgba(12, 16, 23, 0.9);
-  --bg-subbar: rgba(19, 26, 36, 0.6);
-  --border: #1e293b;
-
-  /* Semantic Accents */
-  --emerald: #10b981;
-  --emerald-soft: rgba(16, 185, 129, 0.12);
-  --emerald-border: rgba(16, 185, 129, 0.35);
-  --emerald-glow: rgba(16, 185, 129, 0.18);
-  --emerald-pulse: rgba(16, 185, 129, 0.8);
-  --cyan: #22d3ee;
-  --cyan-soft: rgba(34, 211, 238, 0.12);
-  --cyan-border: rgba(34, 211, 238, 0.35);
-  --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.14);
-  --amber-border: rgba(245, 158, 11, 0.45);
-  --amber-pulse: rgba(245, 158, 11, 0.8);
-  --rose: #fb7185;
-  --rose-soft: rgba(251, 113, 133, 0.12);
-  --rose-border: rgba(251, 113, 133, 0.4);
-  --rose-border-strong: rgba(251, 113, 133, 0.5);
-  --rose-pulse: rgba(251, 113, 133, 0.8);
-  --focus-ring: rgba(34, 211, 238, 0.45);
-
-  /* Text Colors */
-  --text: #f8fafc;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-
-  /* Typography */
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Dashboard Surface & Accent Extensions (derived from design/tokens.css --shs-* tokens) */
+  --bg-topbar: rgb(var(--shs-color-surface-card-rgb) / 0.9);
+  --bg-subbar: rgb(var(--shs-color-surface-elevated-rgb) / 0.6);
+  --emerald-border: rgb(var(--shs-color-accent-primary-rgb) / 0.35);
+  --emerald-glow: rgb(var(--shs-color-accent-primary-rgb) / 0.18);
+  --emerald-pulse: rgb(var(--shs-color-accent-primary-rgb) / 0.8);
+  --cyan-border: rgb(var(--shs-color-accent-secondary-rgb) / 0.35);
+  --amber-border: rgb(var(--shs-color-status-warning-rgb) / 0.45);
+  --amber-pulse: rgb(var(--shs-color-status-warning-rgb) / 0.8);
+  --rose-border: rgb(var(--shs-color-status-error-rgb) / 0.4);
+  --rose-border-strong: rgb(var(--shs-color-status-error-rgb) / 0.5);
+  --rose-pulse: rgb(var(--shs-color-status-error-rgb) / 0.8);
+  --focus-ring: rgb(var(--shs-color-accent-secondary-rgb) / 0.45);
 
   /* Spacing Scale */
   --space-1: 2px;
   --space-2: 6px;
-  --space-3: 8px;
+  --space-3: var(--shs-spacing-sm);
   --space-4: 10px;
   --space-5: 12px;
-  --space-6: 16px;
+  --space-6: var(--shs-spacing-md);
 
   /* Border Radii */
   --radius-xs: 4px;
   --radius-sm: 5px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-full: 9999px;
+  --radius-md: var(--shs-radius-sm);
+  --radius-lg: var(--shs-radius-default);
+  --radius-full: var(--shs-radius-full);
 
   /* Z-Index Layers */
-  --z-topbar: 30;
+  --z-topbar: var(--shs-z-index-sticky);
 }
 
 *, *::before, *::after {
