@@ -108,6 +108,27 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
     assert.equal(mcpPayload.id, 7);
     assert.equal(mcpPayload.result.isError, false);
 
+    const badForgeRes = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({
+        tool: "super_forge",
+        arguments: { sector: "retail", query: "--unknown-flag-marker", execute: true },
+      }),
+    });
+    assert.equal(badForgeRes.status, 200);
+    const badForgePayload = (await badForgeRes.json()) as {
+      ok: boolean;
+      summary: string;
+      data?: { error?: string };
+    };
+    assert.equal(badForgePayload.ok, false);
+    assert.match(badForgePayload.summary, /Invalid forge search query/);
+    assert.match(badForgePayload.data?.error ?? "", /Invalid forge search query/);
+
     // Malformed JSON returns HTTP 400 with -32700 Parse error
     const parseErrRes = await fetch(`${baseUrl}/api/mcp`, {
       method: "POST",
