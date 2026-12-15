@@ -14,12 +14,13 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: superhypersource/.github/.github/workflows/reusable-release-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
+    uses: superhypersource/.github/.github/workflows/reusable-release-v1.yml@main
     with:
       node-version: '22'
       install-command: 'npm ci'
       cache-npm: true
       test-command: 'npm run typecheck && npm test'
-      build-command: ''
+      build-command: 'npm run build'
       package-tarball: true
+      tarball-smoke-command: './node_modules/.bin/super --help > /dev/null && ./node_modules/.bin/super doctor --json --path "${GITHUB_WORKSPACE:-.}" > /dev/null'
       generate-provenance: true
