@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { resolve } from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
 import { CORE_TOOLS } from "../src/core/tools.ts";
 import { renderMissionControlHtml } from "../src/ui/dashboard.ts";
@@ -533,4 +534,594 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
   for (const tool of CORE_TOOLS) {
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
   }
+});
+
+interface MockElement {
+  id: string;
+  value: string;
+  textContent: string;
+  innerHTML: string;
+  className: string;
+  type: string;
+  checked: boolean;
+  required: boolean;
+  placeholder: string;
+  style: Record<string, string>;
+  children: MockElement[];
+  classList: {
+    add: (cls: string) => void;
+    remove: (cls: string) => void;
+    toggle: (cls: string, force?: boolean) => void;
+    contains: (cls: string) => boolean;
+  };
+  setAttribute: (key: string, value: string) => void;
+  getAttribute: (key: string) => string | null;
+  appendChild: (child: MockElement) => MockElement;
+  addEventListener: (event: string, listener: (ev: unknown) => unknown) => void;
+  querySelectorAll: (selector: string) => MockElement[];
+  click: () => Promise<void>;
+}
+
+interface DeferredRequest {
+  url: string;
+  body: Record<string, unknown>;
+  resolve: (response: { ok: boolean; status: number; body: unknown }) => void;
+  reject: (err: Error) => void;
+}
+
+function createMockElement(id = ""): MockElement {
+  const listeners = new Map<string, Array<(ev: unknown) => unknown>>();
+  const classes = new Set<string>();
+  const attrs = new Map<string, string>();
+  let innerHtmlValue = "";
+  const el: MockElement = {
+    id,
+    value: "",
+    textContent: "",
+    get innerHTML() {
+      return innerHtmlValue;
+    },
+    set innerHTML(val: string) {
+      innerHtmlValue = val;
+      if (val === "") {
+        el.children = [];
+      }
+    },
+    className: "",
+    type: "",
+    checked: false,
+    required: false,
+    placeholder: "",
+    style: {},
+    children: [],
+    classList: {
+      add: (cls: string) => {
+        classes.add(cls);
+      },
+      remove: (cls: string) => {
+        classes.delete(cls);
+      },
+      toggle: (cls: string, force?: boolean) => {
+        if (force === undefined) {
+          if (classes.has(cls)) classes.delete(cls);
+          else classes.add(cls);
+        } else if (force) {
+          classes.add(cls);
+        } else {
+          classes.delete(cls);
+        }
+      },
+      contains: (cls: string) => classes.has(cls),
+    },
+    setAttribute: (key: string, value: string) => {
+      attrs.set(key, String(value));
+    },
+    getAttribute: (key: string) => attrs.get(key) ?? null,
+    appendChild: (child: MockElement) => {
+      el.children.push(child);
+      return child;
+    },
+    addEventListener: (event: string, listener: (ev: unknown) => unknown) => {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+    },
+    querySelectorAll: (selector: string) => {
+      const attrMatch = selector.match(/^\[([a-zA-Z0-9_-]+)\]$/);
+      if (!attrMatch) return [];
+      const attrName = attrMatch[1];
+      return el.children.filter((child) => child.getAttribute(attrName) !== null);
+    },
+    async click() {
+      for (const fn of listeners.get("click") ?? []) {
+        await fn({ currentTarget: el, preventDefault() {} });
+      }
+    },
+  };
+  return el;
+}
+
+function flushMicrotasks(turns = 8): Promise<void> {
+  return new Promise((resolveFlush) => {
+    let remaining = turns;
+    const step = () => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        resolveFlush();
+      } else {
+        setImmediate(step);
+      }
+    };
+    setImmediate(step);
+  });
+}
+
+function mountDashboardScript(
+  html: string,
+  fetchImpl: (url: string, init?: { body?: string }) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>,
+) {
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1], "Expected inline <script> in Mission Control HTML");
+
+  const elements = new Map<string, MockElement>();
+  const getEl = (id: string): MockElement => {
+    let el = elements.get(id);
+    if (!el) {
+      el = createMockElement(id);
+      if (id.endsWith("-error-panel") || id === "mcp-raw-wrap" || id === "inspector-resources-view") {
+        el.classList.add("hidden");
+      }
+      elements.set(id, el);
+    }
+    return el;
+  };
+
+  const csrfMatch = html.match(/<meta\s+name="super-csrf-token"\s+content="([^"]+)"\s*\/?>/i);
+  const csrfToken = csrfMatch ? csrfMatch[1] : "";
+  const sandbox = {
+    document: {
+      getElementById: getEl,
+      querySelector: (sel: string) => {
+        if (sel === 'meta[name="super-csrf-token"]' && csrfToken) {
+          return { getAttribute: () => csrfToken };
+        }
+        return null;
+      },
+      createElement: () => createMockElement(),
+    },
+    fetch: fetchImpl,
+    performance,
+    console,
+    setTimeout,
+    clearTimeout,
+    Promise,
+  };
+
+  vm.runInNewContext(scriptMatch[1], sandbox);
+  return { getEl };
+}
+
+function createDeferredFetchController() {
+  const pending: DeferredRequest[] = [];
+
+  const fetchImpl = (url: string, init?: { body?: string }) =>
+    new Promise<{ ok: boolean; status: number; text: () => Promise<string> }>((resolveFetch, rejectFetch) => {
+      const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      pending.push({
+        url,
+        body,
+        resolve: ({ ok, status, body: resBody }) => {
+          resolveFetch({
+            ok,
+            status,
+            text: async () => (typeof resBody === "string" ? resBody : JSON.stringify(resBody)),
+          });
+        },
+        reject: rejectFetch,
+      });
+    });
+
+  const take = (predicate: (req: DeferredRequest) => boolean, description: string): DeferredRequest => {
+    const idx = pending.findIndex(predicate);
+    assert.notEqual(idx, -1, `Expected in-flight request matching: ${description}`);
+    return pending.splice(idx, 1)[0];
+  };
+
+  return { fetchImpl, pending, take };
+}
+
+const SAMPLE_TOOLS = [
+  {
+    name: "super_status",
+    description: "Status tool",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "super_doctor",
+    description: "Doctor tool",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  },
+];
+
+const SAMPLE_RESOURCES = [
+  { uri: "super://runtime", name: "Runtime", mimeType: "application/json", description: "Runtime metadata" },
+  { uri: "super://tools", name: "Tools", mimeType: "text/plain", description: "Tools list" },
+];
+
+test("Mission Control bootstrap() and #run-all-btn parallelize independent requests and guard stale responses", async () => {
+  const html = renderMissionControlHtml("/workspace/demo", {
+    mode: "live",
+    csrfToken: "a".repeat(64),
+  });
+  const controller = createDeferredFetchController();
+  const { getEl } = mountDashboardScript(html, controller.fetchImpl);
+
+  await flushMicrotasks();
+
+  // Stage 1: refreshOverview() and discoverCapabilities() (initialize) start concurrently.
+  const initReq = controller.take(
+    (r) => r.url === "/api/mcp" && r.body.method === "initialize",
+    "bootstrap initialize",
+  );
+  const overviewStatus1 = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_status",
+    "bootstrap overview super_status",
+  );
+  const overviewDoctor1 = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_doctor",
+    "bootstrap overview super_doctor",
+  );
+  const overviewScan1 = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_secret_scan",
+    "bootstrap overview super_secret_scan",
+  );
+  assert.equal(controller.pending.length, 0);
+
+  // Resolve initialize while overview (including super_secret_scan) is still pending.
+  initReq.resolve({
+    ok: true,
+    status: 200,
+    body: { jsonrpc: "2.0", id: initReq.body.id, result: { protocolVersion: "2025-03-26" } },
+  });
+  await flushMicrotasks();
+
+  // Stage 2: tools/list and resources/list run concurrently while super_secret_scan is still pending.
+  const toolsListReq = controller.take(
+    (r) => r.url === "/api/mcp" && r.body.method === "tools/list",
+    "bootstrap tools/list",
+  );
+  const resourcesListReq = controller.take(
+    (r) => r.url === "/api/mcp" && r.body.method === "resources/list",
+    "bootstrap resources/list",
+  );
+  toolsListReq.resolve({
+    ok: true,
+    status: 200,
+    body: { jsonrpc: "2.0", id: toolsListReq.body.id, result: { tools: SAMPLE_TOOLS } },
+  });
+  resourcesListReq.resolve({
+    ok: true,
+    status: 200,
+    body: { jsonrpc: "2.0", id: resourcesListReq.body.id, result: { resources: SAMPLE_RESOURCES } },
+  });
+  await flushMicrotasks();
+
+  // Stage 3: runCliTab() and sendMcp() BOTH start concurrently before super_secret_scan finishes!
+  const bootstrapCliReq = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_status",
+    "bootstrap runCliTab",
+  );
+  const bootstrapMcpReq = controller.take(
+    (r) => r.url === "/api/mcp" && r.body.method === "tools/call",
+    "bootstrap sendMcp",
+  );
+
+  // Resolve CLI and MCP while overview scan is STILL pending, confirming UI populates early.
+  bootstrapCliReq.resolve({
+    ok: true,
+    status: 200,
+    body: { ok: true, summary: "cli-bootstrap-ok", data: { healthy: true } },
+  });
+  bootstrapMcpReq.resolve({
+    ok: true,
+    status: 200,
+    body: {
+      jsonrpc: "2.0",
+      id: bootstrapMcpReq.body.id,
+      result: { isError: false, content: [{ type: "text", text: "mcp-bootstrap-ok" }] },
+    },
+  });
+  await flushMicrotasks();
+
+  assert.ok(getEl("cli-output").textContent.includes("cli-bootstrap-ok"));
+  assert.ok(getEl("mcp-res").textContent.includes("mcp-bootstrap-ok"));
+  assert.equal(getEl("mcp-res-status").textContent, "OK");
+
+  // Finish initial overview requests.
+  overviewStatus1.resolve({
+    ok: true,
+    status: 200,
+    body: { ok: true, data: { nodeVersion: "v22.0.0", platform: "linux", arch: "x64", backend: "phase1-ts" } },
+  });
+  overviewDoctor1.resolve({
+    ok: true,
+    status: 200,
+    body: { ok: true, data: { checks: [{ name: "node", ok: true, detail: "v22" }] } },
+  });
+  overviewScan1.resolve({
+    ok: true,
+    status: 200,
+    body: { ok: true, data: { filesScanned: 12, findings: [] } },
+  });
+  await flushMicrotasks();
+  assert.equal(getEl("scan-files").textContent, "12 files");
+  assert.equal(getEl("stat-backend").textContent, "phase1-ts");
+
+  // #run-all-btn (Tools tab): dispatches overview, CLI, and MCP in one parallel batch.
+  const runAllPromise1 = getEl("run-all-btn").click();
+  await flushMicrotasks();
+
+  const runAllStatus1 = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_status",
+    "run-all #1 super_status (overview or cli)",
+  );
+  const runAllStatus1b = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_status",
+    "run-all #1 super_status (second)",
+  );
+  const runAllDoctor1 = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_doctor",
+    "run-all #1 super_doctor",
+  );
+  const runAllScan1 = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_secret_scan",
+    "run-all #1 super_secret_scan",
+  );
+  const runAllMcp1 = controller.take(
+    (r) => r.url === "/api/mcp" && r.body.method === "tools/call",
+    "run-all #1 sendMcp",
+  );
+
+  // Trigger a second overlapping #run-all-btn click BEFORE the first finishes to test stale-response guards.
+  const runAllPromise2 = getEl("run-all-btn").click();
+  await flushMicrotasks();
+
+  const runAllStatus2 = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_status",
+    "run-all #2 super_status (first)",
+  );
+  const runAllStatus2b = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_status",
+    "run-all #2 super_status (second)",
+  );
+  const runAllDoctor2 = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_doctor",
+    "run-all #2 super_doctor",
+  );
+  const runAllScan2 = controller.take(
+    (r) => r.url === "/api/run" && r.body.tool === "super_secret_scan",
+    "run-all #2 super_secret_scan",
+  );
+  const runAllMcp2 = controller.take(
+    (r) => r.url === "/api/mcp" && r.body.method === "tools/call",
+    "run-all #2 sendMcp",
+  );
+
+  // Resolve batch #2 FIRST (newer responses).
+  const freshOverviewStatus = {
+    ok: true,
+    summary: "cli-fresh",
+    data: { nodeVersion: "v22.9.9", platform: "linux", arch: "x64", backend: "fresh-backend" },
+  };
+  runAllStatus2.resolve({ ok: true, status: 200, body: freshOverviewStatus });
+  runAllStatus2b.resolve({ ok: true, status: 200, body: freshOverviewStatus });
+  runAllDoctor2.resolve({
+    ok: true,
+    status: 200,
+    body: { ok: true, data: { checks: [{ name: "fresh-check", ok: true, detail: "ok" }] } },
+  });
+  runAllScan2.resolve({
+    ok: true,
+    status: 200,
+    body: { ok: true, data: { filesScanned: 99, findings: [] } },
+  });
+  runAllMcp2.resolve({
+    ok: true,
+    status: 200,
+    body: {
+      jsonrpc: "2.0",
+      id: runAllMcp2.body.id,
+      result: { isError: false, content: [{ type: "text", text: "mcp-fresh" }] },
+    },
+  });
+  await runAllPromise2;
+
+  assert.equal(getEl("stat-backend").textContent, "fresh-backend");
+  assert.equal(getEl("scan-files").textContent, "99 files");
+  assert.ok(getEl("cli-output").textContent.includes("cli-fresh"));
+  assert.ok(getEl("mcp-res").textContent.includes("mcp-fresh"));
+
+  // Now resolve batch #1 (STALE responses) — none of the panels may be overwritten!
+  const staleOverviewStatus = {
+    ok: true,
+    summary: "cli-stale",
+    data: { nodeVersion: "v18.0.0", platform: "linux", arch: "x64", backend: "stale-backend" },
+  };
+  runAllStatus1.resolve({ ok: true, status: 200, body: staleOverviewStatus });
+  runAllStatus1b.resolve({ ok: true, status: 200, body: staleOverviewStatus });
+  runAllDoctor1.resolve({
+    ok: true,
+    status: 200,
+    body: { ok: true, data: { checks: [{ name: "stale-check", ok: false, detail: "stale" }] } },
+  });
+  runAllScan1.resolve({
+    ok: true,
+    status: 200,
+    body: { ok: false, data: { filesScanned: 1, findings: [{ file: "a", line: 1, rule: "stale" }] } },
+  });
+  runAllMcp1.resolve({
+    ok: false,
+    status: 500,
+    body: { error: { code: -32000, message: "stale-error" } },
+  });
+  await runAllPromise1;
+
+  assert.equal(getEl("stat-backend").textContent, "fresh-backend");
+  assert.equal(getEl("scan-files").textContent, "99 files");
+  assert.equal(getEl("scan-pill").textContent, "CLEAN");
+  assert.ok(getEl("cli-output").textContent.includes("cli-fresh"));
+  assert.ok(!getEl("cli-output").textContent.includes("cli-stale"));
+  assert.ok(getEl("mcp-res").textContent.includes("mcp-fresh"));
+  assert.equal(getEl("mcp-error-panel").classList.contains("hidden"), true);
+
+  // Switch to Resources tab and verify readResource() stale guard + #run-all-btn concurrency with resources/read.
+  await getEl("inspector-tab-resources").click();
+  await flushMicrotasks();
+  const initialReadReq = controller.take(
+    (r) => r.url === "/api/mcp" && r.body.method === "resources/read",
+    "initial resources/read on tab switch",
+  );
+  // Click second resource while first read is still pending.
+  const resourceButtons = getEl("mcp-resources-list").children;
+  assert.equal(resourceButtons.length, 2);
+  await resourceButtons[1].click();
+  await flushMicrotasks();
+  const secondReadReq = controller.take(
+    (r) =>
+      r.url === "/api/mcp" &&
+      r.body.method === "resources/read" &&
+      (r.body.params as { uri?: string })?.uri === "super://tools",
+    "second resources/read",
+  );
+
+  // Resolve second (newer) read first, then first (stale) read.
+  secondReadReq.resolve({
+    ok: true,
+    status: 200,
+    body: {
+      jsonrpc: "2.0",
+      id: secondReadReq.body.id,
+      result: { contents: [{ uri: "super://tools", mimeType: "text/plain", text: "fresh-resource-content" }] },
+    },
+  });
+  await flushMicrotasks();
+  assert.equal(getEl("mcp-resource-content").textContent, "fresh-resource-content");
+
+  initialReadReq.resolve({
+    ok: true,
+    status: 200,
+    body: {
+      jsonrpc: "2.0",
+      id: initialReadReq.body.id,
+      result: { contents: [{ uri: "super://runtime", mimeType: "application/json", text: '{"stale":true}' }] },
+    },
+  });
+  await flushMicrotasks();
+  assert.equal(getEl("mcp-resource-content").textContent, "fresh-resource-content");
+
+  // Clicking #run-all-btn in Resources tab dispatches overview, CLI, and resources/read concurrently.
+  const runAllResPromise = getEl("run-all-btn").click();
+  await flushMicrotasks();
+  const resTabStatus1 = controller.take((r) => r.url === "/api/run" && r.body.tool === "super_status", "res run-all status 1");
+  const resTabStatus2 = controller.take((r) => r.url === "/api/run" && r.body.tool === "super_status", "res run-all status 2");
+  const resTabDoctor = controller.take((r) => r.url === "/api/run" && r.body.tool === "super_doctor", "res run-all doctor");
+  const resTabScan = controller.take((r) => r.url === "/api/run" && r.body.tool === "super_secret_scan", "res run-all scan");
+  const resTabRead = controller.take(
+    (r) =>
+      r.url === "/api/mcp" &&
+      r.body.method === "resources/read" &&
+      (r.body.params as { uri?: string })?.uri === "super://tools",
+    "res run-all resources/read",
+  );
+
+  resTabStatus1.resolve({ ok: true, status: 200, body: freshOverviewStatus });
+  resTabStatus2.resolve({ ok: true, status: 200, body: freshOverviewStatus });
+  resTabDoctor.resolve({ ok: true, status: 200, body: { ok: true, data: { checks: [] } } });
+  resTabScan.resolve({ ok: true, status: 200, body: { ok: true, data: { filesScanned: 5, findings: [] } } });
+  resTabRead.resolve({
+    ok: true,
+    status: 200,
+    body: {
+      jsonrpc: "2.0",
+      id: resTabRead.body.id,
+      result: { contents: [{ uri: "super://tools", mimeType: "text/plain", text: "refreshed-resource" }] },
+    },
+  });
+  await runAllResPromise;
+  assert.equal(getEl("mcp-resource-content").textContent, "refreshed-resource");
+});
+
+test("Mission Control isolates partial failures across concurrent panels and preserves demo mode", async () => {
+  const html = renderMissionControlHtml("/workspace/demo", {
+    mode: "live",
+    csrfToken: "b".repeat(64),
+  });
+  const controller = createDeferredFetchController();
+  const { getEl } = mountDashboardScript(html, controller.fetchImpl);
+
+  await flushMicrotasks();
+
+  // Fail super_secret_scan with HTTP 500 while discovery, CLI, and MCP run concurrently.
+  const initReq = controller.take((r) => r.url === "/api/mcp" && r.body.method === "initialize", "init");
+  const statusReq = controller.take((r) => r.url === "/api/run" && r.body.tool === "super_status", "status");
+  const doctorReq = controller.take((r) => r.url === "/api/run" && r.body.tool === "super_doctor", "doctor");
+  const scanReq = controller.take((r) => r.url === "/api/run" && r.body.tool === "super_secret_scan", "scan");
+
+  scanReq.resolve({ ok: false, status: 500, body: { error: "Scan crashed" } });
+  statusReq.resolve({
+    ok: true,
+    status: 200,
+    body: { ok: true, data: { nodeVersion: "v22", platform: "linux", arch: "x64", backend: "phase1-ts" } },
+  });
+  doctorReq.resolve({ ok: true, status: 200, body: { ok: true, data: { checks: [] } } });
+
+  initReq.resolve({
+    ok: true,
+    status: 200,
+    body: { jsonrpc: "2.0", id: initReq.body.id, result: { protocolVersion: "2025-03-26" } },
+  });
+  await flushMicrotasks();
+
+  const toolsReq = controller.take((r) => r.url === "/api/mcp" && r.body.method === "tools/list", "tools/list");
+  const resReq = controller.take((r) => r.url === "/api/mcp" && r.body.method === "resources/list", "resources/list");
+  toolsReq.resolve({ ok: true, status: 200, body: { jsonrpc: "2.0", id: toolsReq.body.id, result: { tools: SAMPLE_TOOLS } } });
+  resReq.resolve({ ok: true, status: 200, body: { jsonrpc: "2.0", id: resReq.body.id, result: { resources: SAMPLE_RESOURCES } } });
+  await flushMicrotasks();
+
+  const cliReq = controller.take((r) => r.url === "/api/run" && r.body.tool === "super_status", "cli");
+  const mcpReq = controller.take((r) => r.url === "/api/mcp" && r.body.method === "tools/call", "mcp");
+
+  // CLI succeeds while MCP returns isError: true.
+  cliReq.resolve({ ok: true, status: 200, body: { ok: true, summary: "cli-survived", data: {} } });
+  mcpReq.resolve({
+    ok: true,
+    status: 200,
+    body: {
+      jsonrpc: "2.0",
+      id: mcpReq.body.id,
+      result: { isError: true, content: [{ type: "text", text: '{"summary":"Tool failed cleanly"}' }] },
+    },
+  });
+  await flushMicrotasks();
+
+  // Scan error rendered in scan card, MCP error rendered in MCP error panel, CLI succeeded cleanly.
+  assert.equal(getEl("scan-pill").textContent, "HTTP 500");
+  assert.equal(getEl("mcp-res-status").textContent, "isError: true");
+  assert.equal(getEl("mcp-error-panel").classList.contains("hidden"), false);
+  assert.equal(getEl("mcp-error-message").textContent, "Tool failed cleanly");
+  assert.ok(getEl("cli-output").textContent.includes("cli-survived"));
+  assert.equal(getEl("cli-error-panel").classList.contains("hidden"), true);
+
+  // Demo mode bootstraps cleanly without invoking fetch().
+  const demoHtml = renderMissionControlHtml("superhypersource/super-cli", { mode: "demo" });
+  let fetchCalledInDemo = false;
+  const demoMount = mountDashboardScript(demoHtml, async () => {
+    fetchCalledInDemo = true;
+    throw new Error("fetch must not be called in demo mode");
+  });
+  await flushMicrotasks(12);
+  assert.equal(fetchCalledInDemo, false);
+  assert.equal(demoMount.getEl("mcp-res-status").textContent, "DEMO OK");
+  assert.ok(demoMount.getEl("cli-output").textContent.includes("$ super "));
+  assert.equal(demoMount.getEl("stat-backend").textContent, "pages-demo");
 });

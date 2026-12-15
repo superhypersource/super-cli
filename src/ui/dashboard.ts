@@ -1195,6 +1195,10 @@ ${SYNCED_TOKENS_CSS}
     let formStateByTool = Object.create(null);
     let rawModified = false;
     let activeResourceUri = '';
+    let overviewRequestGen = 0;
+    let cliRequestGen = 0;
+    let mcpRequestGen = 0;
+    let resourceRequestGen = 0;
 
     const workspaceEl = document.getElementById('workspace-path');
     const cliTabsEl = document.getElementById('cli-cmd-tabs');
@@ -1768,6 +1772,7 @@ ${SYNCED_TOKENS_CSS}
     }
 
     async function sendMcp() {
+      const requestGen = ++mcpRequestGen;
       const started = performance.now();
       hideErrorPanel('mcp');
 
@@ -1802,6 +1807,7 @@ ${SYNCED_TOKENS_CSS}
       }
 
       const outcome = await postMcp(payload);
+      if (requestGen !== mcpRequestGen) return;
       const elapsed = (performance.now() - started).toFixed(1) + 'ms';
       mcpLatencyEl.textContent = elapsed;
 
@@ -1877,6 +1883,7 @@ ${SYNCED_TOKENS_CSS}
     }
 
     async function readResource(uri) {
+      const requestGen = ++resourceRequestGen;
       activeResourceUri = uri;
       renderDiscoveredResources();
       hideErrorPanel('mcp-resource');
@@ -1889,6 +1896,7 @@ ${SYNCED_TOKENS_CSS}
         method: 'resources/read',
         params: { uri }
       });
+      if (requestGen !== resourceRequestGen) return;
       mcpResourceLatencyEl.textContent = (performance.now() - started).toFixed(1) + 'ms';
 
       if (!outcome.ok) {
@@ -2002,12 +2010,14 @@ ${SYNCED_TOKENS_CSS}
     }
 
     async function refreshOverview() {
+      const requestGen = ++overviewRequestGen;
       const path = getWorkspace();
       const [statusOut, doctorOut, scanOut] = await Promise.all([
         runTool('super_status', {}),
         runTool('super_doctor', path ? { path } : {}),
         runTool('super_secret_scan', path ? { path } : {})
       ]);
+      if (requestGen !== overviewRequestGen) return;
 
       if (statusOut.ok && statusOut.payload && statusOut.payload.data) {
         const d = statusOut.payload.data;
@@ -2071,6 +2081,7 @@ ${SYNCED_TOKENS_CSS}
     }
 
     async function runCliTab() {
+      const requestGen = ++cliRequestGen;
       hideErrorPanel('cli');
       const tool = getToolByName(activeCliToolName);
       if (!tool) {
@@ -2084,6 +2095,7 @@ ${SYNCED_TOKENS_CSS}
       const args = props.path && path ? { path } : {};
 
       const outcome = await runTool(tool.name, args);
+      if (requestGen !== cliRequestGen) return;
       const header = '$ super ' + cmdLabel + (jsonMode ? ' --json' : '') + '\\n\\n';
 
       if (!outcome.ok) {
@@ -2143,22 +2155,31 @@ ${SYNCED_TOKENS_CSS}
     });
 
     document.getElementById('run-all-btn').addEventListener('click', async () => {
-      await refreshOverview();
-      await runCliTab();
+      const tasks = [
+        refreshOverview(),
+        runCliTab()
+      ];
       if (activeInspectorTab === 'tools') {
-        await sendMcp();
+        tasks.push(sendMcp());
       } else if (activeResourceUri) {
-        await readResource(activeResourceUri);
+        tasks.push(readResource(activeResourceUri));
       }
+      await Promise.allSettled(tasks);
     });
 
     async function bootstrap() {
-      const discovered = await discoverCapabilities();
-      await refreshOverview();
-      if (discovered && discoveredTools.length > 0) {
-        await runCliTab();
-        await sendMcp();
-      }
+      await Promise.allSettled([
+        refreshOverview(),
+        (async () => {
+          const discovered = await discoverCapabilities();
+          if (discovered && discoveredTools.length > 0) {
+            await Promise.allSettled([
+              runCliTab(),
+              sendMcp()
+            ]);
+          }
+        })()
+      ]);
     }
 
     void bootstrap();
