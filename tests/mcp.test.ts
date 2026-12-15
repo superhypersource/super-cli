@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -382,4 +382,207 @@ test("MCP stdio conformance: initialize, ping, malformed frames, invalid args, m
   assert.equal((responses[8].result as { isError: boolean }).isError, false);
   assert.equal(responses[9].id, 11);
   assert.equal((responses[9].result as { isError: boolean }).isError, false);
+});
+
+test("MCP tools/list exposes super_init and tools/call matches CLI dryRun, create, skip, and force behavior", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-mcp-init-"));
+  try {
+    const ctx = makeContext(tempDir);
+
+    const listRes = await handleMcpMessage(
+      { jsonrpc: "2.0", id: 100, method: "tools/list" },
+      ctx,
+    );
+    const tools = (listRes?.result as { tools: Array<{ name: string }> }).tools;
+    assert.ok(tools.some((t) => t.name === "super_init"));
+
+    // Invalid schema arguments rejected by Ajv (-32602)
+    const badArgsRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 101,
+        method: "tools/call",
+        params: { name: "super_init", arguments: { dryRun: "yes" } },
+      },
+      ctx,
+    );
+    assert.equal(badArgsRes?.error?.code, -32602);
+
+    // dryRun: true plans all 5 entries without writing
+    const dryRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 102,
+        method: "tools/call",
+        params: { name: "super_init", arguments: { dryRun: true } },
+      },
+      ctx,
+    );
+    const dryData = dryRes?.result as { isError: boolean; content: Array<{ text: string }> };
+    assert.equal(dryData.isError, false);
+    const dryParsed = JSON.parse(dryData.content[0].text) as {
+      ok: boolean;
+      data: { planned: string[]; created: string[] };
+    };
+    assert.equal(dryParsed.ok, true);
+    assert.equal(dryParsed.data.planned.length, 5);
+    assert.deepEqual(dryParsed.data.created, []);
+
+    // Normal execution creates Manifesto files + super.json and passes super_doctor
+    const initRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 103,
+        method: "tools/call",
+        params: { name: "super_init", arguments: {} },
+      },
+      ctx,
+    );
+    const initData = initRes?.result as { isError: boolean; content: Array<{ text: string }> };
+    assert.equal(initData.isError, false);
+    const initParsed = JSON.parse(initData.content[0].text) as {
+      ok: boolean;
+      data: { created: string[] };
+    };
+    assert.equal(initParsed.data.created.length, 5);
+
+    const doctorRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 104,
+        method: "tools/call",
+        params: { name: "super_doctor", arguments: {} },
+      },
+      ctx,
+    );
+    const doctorData = doctorRes?.result as { isError: boolean; content: Array<{ text: string }> };
+    assert.equal(doctorData.isError, false);
+    assert.equal(JSON.parse(doctorData.content[0].text).data.healthy, true);
+
+    // Second call skips existing files unless force: true
+    await writeFile(join(tempDir, "AGENTS.md"), "# Keep MCP\n", "utf8");
+    const skipRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 105,
+        method: "tools/call",
+        params: { name: "super_init", arguments: { force: false } },
+      },
+      ctx,
+    );
+    const skipParsed = JSON.parse(
+      (skipRes?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { data: { skipped: string[] } };
+    assert.equal(skipParsed.data.skipped.length, 5);
+    assert.equal(await readFile(join(tempDir, "AGENTS.md"), "utf8"), "# Keep MCP\n");
+
+    const forceRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 106,
+        method: "tools/call",
+        params: { name: "super_init", arguments: { force: true } },
+      },
+      ctx,
+    );
+    const forceParsed = JSON.parse(
+      (forceRes?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { data: { overwritten: string[] } };
+    assert.ok(forceParsed.data.overwritten.includes("AGENTS.md"));
+    assert.notEqual(await readFile(join(tempDir, "AGENTS.md"), "utf8"), "# Keep MCP\n");
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("MCP tools/call for super_forge and super_mesh respects super.json/super.local.json and explicit overrides", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-mcp-config-"));
+  try {
+    await seedRepoFixture(tempDir, { mcpEntry: "src/mcp/server.ts" });
+    await writeFile(
+      join(tempDir, "super.json"),
+      JSON.stringify({
+        forge: { sector: "realestate", brand: "ConfigRealty" },
+        mesh: { strict: true },
+      }),
+      "utf8",
+    );
+    await writeFile(
+      join(tempDir, "super.local.json"),
+      JSON.stringify({
+        forge: { brand: "LocalRealty" },
+      }),
+      "utf8",
+    );
+
+    const ctx = makeContext(tempDir);
+
+    // super_forge uses super.json + super.local.json defaults
+    const forgeDefaultRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 201,
+        method: "tools/call",
+        params: { name: "super_forge", arguments: {} },
+      },
+      ctx,
+    );
+    const forgeDefaultParsed = JSON.parse(
+      (forgeDefaultRes?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { data: { sector: { id: string }; brandName: string } };
+    assert.equal(forgeDefaultParsed.data.sector.id, "realestate");
+    assert.equal(forgeDefaultParsed.data.brandName, "LocalRealty");
+
+    // Explicit MCP args override config
+    const forgeOverrideRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 202,
+        method: "tools/call",
+        params: {
+          name: "super_forge",
+          arguments: { sector: "enterprise", brand: "McpOverride" },
+        },
+      },
+      ctx,
+    );
+    const forgeOverrideParsed = JSON.parse(
+      (forgeOverrideRes?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { data: { sector: { id: string }; brandName: string } };
+    assert.equal(forgeOverrideParsed.data.sector.id, "enterprise");
+    assert.equal(forgeOverrideParsed.data.brandName, "McpOverride");
+
+    // super_mesh inherits strict: true from super.json, and explicit strict: false overrides it
+    const meshConfigRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 203,
+        method: "tools/call",
+        params: { name: "super_mesh", arguments: {} },
+      },
+      ctx,
+    );
+    const meshConfigParsed = JSON.parse(
+      (meshConfigRes?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { ok: boolean; data: { strict: boolean } };
+    assert.equal(meshConfigParsed.ok, false);
+    assert.equal(meshConfigParsed.data.strict, true);
+
+    const meshOverrideRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 204,
+        method: "tools/call",
+        params: { name: "super_mesh", arguments: { strict: false } },
+      },
+      ctx,
+    );
+    const meshOverrideParsed = JSON.parse(
+      (meshOverrideRes?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { ok: boolean; data: { strict: boolean } };
+    assert.equal(meshOverrideParsed.ok, true);
+    assert.equal(meshOverrideParsed.data.strict, false);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 });
