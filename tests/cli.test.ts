@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -425,4 +425,33 @@ test("runCli status default terminal output preserves single-line summary", asyn
   assert.equal(out.length, 1);
   assert.match(out[0], /^super-cli v/);
   assert.ok(!out[0].includes("\n"));
+});
+
+test("cli doctor and scan run without node_modules present", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-no-node-modules-"));
+  try {
+    await cp(join(repoRoot, "src"), join(tempDir, "src"), { recursive: true });
+    await copyFile(join(repoRoot, "package.json"), join(tempDir, "package.json"));
+
+    const isolatedCli = join(tempDir, "src", "cli.ts");
+
+    const doctorRun = await execFileAsync(
+      process.execPath,
+      [isolatedCli, "doctor", "--path", repoRoot],
+      { cwd: tempDir },
+    );
+    assert.equal(doctorRun.stderr, "");
+    assert.match(doctorRun.stdout, /Doctor: 4\/4 Manifesto checks passed/);
+
+    const scanRun = await execFileAsync(
+      process.execPath,
+      [isolatedCli, "scan", "--path", repoRoot],
+      { cwd: tempDir },
+    );
+    assert.equal(scanRun.stderr, "");
+    assert.match(scanRun.stdout, /Secret scan passed/);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 });
