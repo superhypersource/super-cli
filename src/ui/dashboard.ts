@@ -1086,8 +1086,8 @@ ${SYNCED_TOKENS_CSS}
         <div class="console-bar">
           <span style="font-weight: 600;">MCP JSON-RPC 2.0 Inspector</span>
           <div class="seg-group" role="tablist" aria-label="Inspector sections">
-            <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
-            <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
+            <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="inspector-tools-view" tabindex="0" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
+            <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="inspector-resources-view" tabindex="-1" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
           </div>
         </div>
 
@@ -1096,8 +1096,8 @@ ${SYNCED_TOKENS_CSS}
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <select id="mcp-tool-select" class="mcp-select" aria-label="Select MCP tool"></select>
               <div class="seg-group" role="tablist" aria-label="Request editor mode">
-                <button id="mode-form-btn" type="button" class="seg-btn active" data-editor-mode="form">Form</button>
-                <button id="mode-raw-btn" type="button" class="seg-btn" data-editor-mode="raw">Raw JSON-RPC</button>
+                <button id="mode-form-btn" type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="mcp-tool-form" tabindex="0" data-editor-mode="form">Form</button>
+                <button id="mode-raw-btn" type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="mcp-raw-wrap" tabindex="-1" data-editor-mode="raw">Raw JSON-RPC</button>
               </div>
             </div>
             <button id="send-mcp-btn" type="button" class="btn-primary" style="height: 28px;">Execute tools/call</button>
@@ -1612,8 +1612,14 @@ ${SYNCED_TOKENS_CSS}
 
     function setEditorMode(nextMode) {
       editorMode = nextMode;
-      document.getElementById('mode-form-btn').classList.toggle('active', nextMode === 'form');
-      document.getElementById('mode-raw-btn').classList.toggle('active', nextMode === 'raw');
+      const formBtn = document.getElementById('mode-form-btn');
+      const rawBtn = document.getElementById('mode-raw-btn');
+      formBtn.classList.toggle('active', nextMode === 'form');
+      formBtn.setAttribute('aria-selected', String(nextMode === 'form'));
+      formBtn.tabIndex = nextMode === 'form' ? 0 : -1;
+      rawBtn.classList.toggle('active', nextMode === 'raw');
+      rawBtn.setAttribute('aria-selected', String(nextMode === 'raw'));
+      rawBtn.tabIndex = nextMode === 'raw' ? 0 : -1;
       mcpFormEl.classList.toggle('hidden', nextMode !== 'form');
       mcpRawWrapEl.classList.toggle('hidden', nextMode !== 'raw');
       if (nextMode === 'form' && rawModified) {
@@ -1632,8 +1638,10 @@ ${SYNCED_TOKENS_CSS}
 
       toolsBtn.classList.toggle('active', tab === 'tools');
       toolsBtn.setAttribute('aria-selected', String(tab === 'tools'));
+      toolsBtn.tabIndex = tab === 'tools' ? 0 : -1;
       resBtn.classList.toggle('active', tab === 'resources');
       resBtn.setAttribute('aria-selected', String(tab === 'resources'));
+      resBtn.tabIndex = tab === 'resources' ? 0 : -1;
 
       toolsView.classList.toggle('hidden', tab !== 'tools');
       resView.classList.toggle('hidden', tab !== 'resources');
@@ -2104,20 +2112,51 @@ ${SYNCED_TOKENS_CSS}
       void runCliTab();
     });
 
-    document.getElementById('inspector-tab-tools').addEventListener('click', () => {
+    function bindTablistKeyNav(buttons, onActivate) {
+      buttons.forEach((btn, idx) => {
+        btn.addEventListener('keydown', (e) => {
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight') {
+            nextIdx = (idx + 1) % buttons.length;
+          } else if (e.key === 'ArrowLeft') {
+            nextIdx = (idx - 1 + buttons.length) % buttons.length;
+          } else if (e.key === 'Home') {
+            nextIdx = 0;
+          } else if (e.key === 'End') {
+            nextIdx = buttons.length - 1;
+          }
+          if (nextIdx !== -1) {
+            e.preventDefault();
+            const nextBtn = buttons[nextIdx];
+            nextBtn.focus();
+            onActivate(nextBtn);
+          }
+        });
+      });
+    }
+
+    const inspectorTabToolsBtn = document.getElementById('inspector-tab-tools');
+    const inspectorTabResourcesBtn = document.getElementById('inspector-tab-resources');
+    inspectorTabToolsBtn.addEventListener('click', () => {
       setInspectorTab('tools');
     });
-
-    document.getElementById('inspector-tab-resources').addEventListener('click', () => {
+    inspectorTabResourcesBtn.addEventListener('click', () => {
       setInspectorTab('resources');
     });
-
-    document.getElementById('mode-form-btn').addEventListener('click', () => {
-      setEditorMode('form');
+    bindTablistKeyNav([inspectorTabToolsBtn, inspectorTabResourcesBtn], (btn) => {
+      setInspectorTab(btn.dataset.inspectorTab);
     });
 
-    document.getElementById('mode-raw-btn').addEventListener('click', () => {
+    const modeFormBtn = document.getElementById('mode-form-btn');
+    const modeRawBtn = document.getElementById('mode-raw-btn');
+    modeFormBtn.addEventListener('click', () => {
+      setEditorMode('form');
+    });
+    modeRawBtn.addEventListener('click', () => {
       setEditorMode('raw');
+    });
+    bindTablistKeyNav([modeFormBtn, modeRawBtn], (btn) => {
+      setEditorMode(btn.dataset.editorMode);
     });
 
     mcpReqEl.addEventListener('input', () => {
