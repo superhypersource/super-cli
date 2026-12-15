@@ -12,6 +12,7 @@
     "mcp": "node ./src/cli.ts mcp",
     "ui": "node ./src/cli.ts ui",
     "test": "node --test tests/*.test.ts",
+    "test:integration": "node --test tests/integration/*.test.ts",
     "typecheck": "tsc --noEmit",
     "doctor": "node ./src/cli.ts doctor",
     "scan": "node ./src/cli.ts scan"
