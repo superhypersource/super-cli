@@ -5,6 +5,7 @@ on:
     branches: [main]
   push:
     branches: [main]
+  merge_group:
   schedule:
     - cron: '35 5 * * 1'
 
@@ -17,7 +18,7 @@ permissions:
 
 jobs:
   verify:
-    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
+    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@c5e7e2ff1748a0e24d6a0954640c892d8ef1eda0 # v1
     with:
       node-version: '22'
       install-command: 'npm ci'
@@ -27,7 +28,8 @@ jobs:
       extra-verify-command: 'node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null'
 
   security-hygiene:
-    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
+    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@c5e7e2ff1748a0e24d6a0954640c892d8ef1eda0 # v1
     with:
       run-npm-audit: true
       npm-audit-level: 'high'
+      super-cli-ref: 'e2ca69907458aeeff65569863d1dc958a217cf33' # pinned to zero-dep commit before @modelcontextprotocol/sdk import
