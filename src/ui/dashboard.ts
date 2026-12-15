@@ -298,7 +298,7 @@ ${SYNCED_TOKENS_CSS}
     .topbar {
       position: sticky;
       top: 0;
-      z-index: 30;
+      z-index: var(--shs-z-index-sticky);
       background: rgba(12, 16, 23, 0.9);
       backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--border);
