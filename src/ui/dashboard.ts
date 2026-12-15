@@ -353,6 +353,10 @@ ${SYNCED_TOKENS_CSS}
       white-space: nowrap;
     }
 
+    a.pill {
+      min-height: var(--shs-size-target-min, 24px);
+    }
+
     .pill-emerald {
       background: var(--emerald-soft);
       border-color: rgba(16, 185, 129, 0.35);
@@ -643,12 +647,22 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .seg-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: var(--shs-size-target-min, 24px);
+      min-width: var(--shs-size-target-min, 24px);
       padding: 3px 8px;
       border-radius: 4px;
       font-family: var(--font-mono);
       font-size: 11.5px;
       color: var(--text-secondary);
       white-space: nowrap;
+    }
+
+    .seg-btn:focus-visible {
+      outline: 2px solid var(--emerald);
+      outline-offset: -2px;
     }
 
     .seg-btn:hover {
@@ -814,6 +828,7 @@ ${SYNCED_TOKENS_CSS}
       display: flex;
       align-items: flex-start;
       gap: 8px;
+      min-height: var(--shs-size-target-min, 24px);
       padding: 8px 10px;
       border-radius: 6px;
       background: var(--bg-card);

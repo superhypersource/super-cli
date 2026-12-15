@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -532,5 +534,231 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
   assert.ok(demoHtml.includes("super://runtime"));
   for (const tool of CORE_TOOLS) {
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
+  }
+  assert.ok(demoHtml.includes("--shs-size-target-min: 24px;"));
+  assert.match(demoHtml, /\.seg-btn\s*\{[^}]*min-height:\s*var\(--shs-size-target-min,\s*24px\);/);
+  assert.match(demoHtml, /\.seg-btn\s*\{[^}]*min-width:\s*var\(--shs-size-target-min,\s*24px\);/);
+  assert.match(demoHtml, /\.form-check-row\s*\{[^}]*min-height:\s*var\(--shs-size-target-min,\s*24px\);/);
+});
+
+function findChromeBinary(): string | null {
+  const candidates = [
+    process.env.CHROME_BIN,
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].filter((v): v is string => Boolean(v));
+  for (const bin of candidates) {
+    if (existsSync(bin)) return bin;
+  }
+  for (const name of ["google-chrome", "chromium", "chromium-browser"]) {
+    try {
+      const resolved = execFileSync("which", [name], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      if (resolved) return resolved;
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+test("Mission Control rendered interactive controls satisfy WCAG 2.2 SC 2.5.8 (24x24px minimum target size)", async (t) => {
+  const chromeBin = findChromeBinary();
+  if (!chromeBin) {
+    if (process.env.CI) {
+      assert.fail("Chrome/Chromium binary not found in CI environment.");
+    }
+    t.skip("Chrome binary not installed locally");
+    return;
+  }
+
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const server = createUiServer({
+    cwd: repoRoot,
+    backend: createRuntimeBackend(),
+  });
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+
+  const proc = spawn(
+    chromeBin,
+    [
+      "--headless=new",
+      "--no-sandbox",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--remote-debugging-port=0",
+      "--window-size=1440,900",
+      "about:blank",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const wsUrl = await new Promise<string>((resolveWs, rejectWs) => {
+      let stderr = "";
+      const timer = setTimeout(() => rejectWs(new Error(`Timed out waiting for Chrome.\n${stderr}`)), 15000);
+      proc.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+        const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
+        if (match) {
+          clearTimeout(timer);
+          resolveWs(match[1]);
+        }
+      });
+      proc.on("exit", (code) => {
+        clearTimeout(timer);
+        rejectWs(new Error(`Chrome exited early with code ${code}.\n${stderr}`));
+      });
+    });
+
+    const cdpPort = new URL(wsUrl).port;
+    const targets = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()) as Array<{
+      type: string;
+      webSocketDebuggerUrl?: string;
+    }>;
+    const pageTarget = targets.find((item) => item.type === "page") ?? targets[0];
+    assert.ok(pageTarget?.webSocketDebuggerUrl, "Expected headless Chrome page target");
+
+    const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+    await new Promise<void>((resolveOpen, rejectOpen) => {
+      ws.addEventListener("open", () => resolveOpen(), { once: true });
+      ws.addEventListener("error", (err) => rejectOpen(err), { once: true });
+    });
+
+    let nextId = 1;
+    const pending = new Map<number, { resolve: (val: unknown) => void; reject: (err: Error) => void }>();
+    ws.addEventListener("message", (event) => {
+      const msg = JSON.parse(String(event.data)) as { id?: number; result?: unknown; error?: { message?: string } };
+      if (msg.id && pending.has(msg.id)) {
+        const entry = pending.get(msg.id)!;
+        pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else entry.resolve(msg.result);
+      }
+    });
+
+    const send = (method: string, params: Record<string, unknown> = {}): Promise<unknown> => {
+      const id = nextId++;
+      return new Promise((resolveSend, rejectSend) => {
+        pending.set(id, { resolve: resolveSend, reject: rejectSend });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+    };
+
+    try {
+      await send("Page.enable");
+      await send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await send("Page.navigate", { url: baseUrl });
+      await new Promise((r) => setTimeout(r, 1200));
+
+      // Switch MCP tool selector to super_mesh so a boolean .form-check-row checkbox is rendered
+      await send("Runtime.evaluate", {
+        expression: `(() => {
+          const sel = document.getElementById('mcp-tool-select');
+          if (sel) {
+            sel.value = 'super_mesh';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        })()`,
+      });
+      await new Promise((r) => setTimeout(r, 300));
+
+      const evalRes = (await send("Runtime.evaluate", {
+        expression: `(() => {
+          const MIN = 24;
+          const EPS = 0.5;
+          const nodes = Array.from(document.querySelectorAll('button, a[href], [role="button"], [role="tab"], input:not([type="hidden"]), select'));
+          const isVisible = (el) => {
+            if (el.closest('[aria-hidden="true"]')) return false;
+            const s = window.getComputedStyle(el);
+            if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          const targets = [];
+          for (const el of nodes) {
+            if (!isVisible(el)) continue;
+            let measureEl = el;
+            if (el.tagName === 'INPUT' && el.type === 'checkbox') {
+              const lbl = el.closest('label.form-check-row');
+              if (lbl && isVisible(lbl)) measureEl = lbl;
+            }
+            const r = measureEl.getBoundingClientRect();
+            targets.push({
+              tag: el.tagName.toLowerCase(),
+              label: (el.getAttribute('aria-label') || el.textContent || el.id || '').trim().slice(0, 50),
+              className: typeof el.className === 'string' ? el.className : '',
+              x: r.left,
+              y: r.top,
+              width: r.width,
+              height: r.height,
+              cx: r.left + r.width / 2,
+              cy: r.top + r.height / 2,
+            });
+          }
+          const violations = [];
+          for (const t of targets) {
+            if (t.width < MIN - EPS || t.height < MIN - EPS) {
+              violations.push({ tag: t.tag, label: t.label, width: Number(t.width.toFixed(1)), height: Number(t.height.toFixed(1)), className: t.className });
+            }
+          }
+          // Check .seg-group buttons do not overlap
+          const overlaps = [];
+          for (const grp of document.querySelectorAll('.seg-group')) {
+            const btns = Array.from(grp.querySelectorAll('.seg-btn')).filter(isVisible).map((b) => b.getBoundingClientRect());
+            for (let i = 0; i < btns.length - 1; i++) {
+              const a = btns[i];
+              const b = btns[i + 1];
+              if (Math.abs(a.top - b.top) < 4 && a.right > b.left + 0.5) {
+                overlaps.push({ aRight: a.right, bLeft: b.left });
+              }
+            }
+          }
+          const segCount = document.querySelectorAll('.seg-btn').length;
+          const checkRowCount = document.querySelectorAll('label.form-check-row').length;
+          return { totalChecked: targets.length, segCount, checkRowCount, violations, overlaps };
+        })()`,
+        returnByValue: true,
+      })) as {
+        result: {
+          value: {
+            totalChecked: number;
+            segCount: number;
+            checkRowCount: number;
+            violations: Array<{ tag: string; label: string; width: number; height: number; className: string }>;
+            overlaps: Array<unknown>;
+          };
+        };
+      };
+
+      const audit = evalRes.result.value;
+      assert.ok(audit.segCount > 0, "Expected .seg-btn controls to render");
+      assert.ok(audit.checkRowCount > 0, "Expected .form-check-row checkbox label to render");
+      assert.deepEqual(audit.violations, [], `Target-size violations: ${JSON.stringify(audit.violations)}`);
+      assert.deepEqual(audit.overlaps, [], `Overlapping .seg-group controls: ${JSON.stringify(audit.overlaps)}`);
+
+      if (process.env.SUPER_SCREENSHOT_PATH) {
+        const shot = (await send("Page.captureScreenshot", { format: "png" })) as { data: string };
+        writeFileSync(process.env.SUPER_SCREENSHOT_PATH, Buffer.from(shot.data, "base64"));
+      }
+    } finally {
+      ws.close();
+    }
+  } finally {
+    proc.kill("SIGTERM");
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }
 });
