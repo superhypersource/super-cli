@@ -534,3 +534,18 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
   }
 });
+
+test("renderMissionControlHtml exposes valid tab semantics and keyboard navigation for Request editor mode tabs", () => {
+  const html = renderMissionControlHtml("superhypersource/super-cli", { mode: "live" });
+  assert.match(
+    html,
+    /<button[^>]*id="mode-form-btn"[^>]*role="tab"[^>]*aria-selected="true"[^>]*aria-controls="mcp-tool-form"/,
+  );
+  assert.match(
+    html,
+    /<button[^>]*id="mode-raw-btn"[^>]*role="tab"[^>]*aria-selected="false"[^>]*aria-controls="mcp-raw-wrap"/,
+  );
+  assert.match(html, /formBtn\.setAttribute\('aria-selected'/);
+  assert.match(html, /rawBtn\.setAttribute\('aria-selected'/);
+  assert.match(html, /bindTablistKeyNav/);
+});
