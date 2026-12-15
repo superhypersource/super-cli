@@ -380,6 +380,11 @@ export async function runMeshWorkflow(
       }
 
       if (visitedEdges.includes(edge)) {
+        hooks.emitLog?.({
+          level: "warning",
+          logger: "super-cli.orchestrator",
+          data: { event: "mesh_cycle_detected", traceId, spanId, edge, hopCount },
+        });
         trace.push({
           spanId,
           parentSpanId: request.parentSpanId,
@@ -432,6 +437,11 @@ export async function runMeshWorkflow(
         client = await getOrCreateClient(step.node);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        hooks.emitLog?.({
+          level: "error",
+          logger: "super-cli.orchestrator",
+          data: { event: "mesh_node_unavailable", traceId, spanId, edge, error: message },
+        });
         trace.push({
           spanId,
           parentSpanId: request.parentSpanId,

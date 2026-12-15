@@ -3,9 +3,16 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
-import { handleMcpMessage, MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
+import {
+  handleMcpMessage,
+  MCP_PROTOCOL_VERSION,
+  shouldEmitLog,
+  startMcpStdioServer,
+  type McpLogLevelState,
+} from "../src/mcp/server.ts";
 
 function makeContext(cwd = resolve(import.meta.dirname, "..")) {
   return {
@@ -382,4 +389,122 @@ test("MCP stdio conformance: initialize, ping, malformed frames, invalid args, m
   assert.equal((responses[8].result as { isError: boolean }).isError, false);
   assert.equal(responses[9].id, 11);
   assert.equal((responses[9].result as { isError: boolean }).isError, false);
+});
+
+test("MCP logging/setLevel enforces RFC 5424 severity filtering over handleMcpMessage and stdio", async () => {
+  assert.equal(shouldEmitLog("debug", "warning"), false);
+  assert.equal(shouldEmitLog("info", "warning"), false);
+  assert.equal(shouldEmitLog("notice", "warning"), false);
+  assert.equal(shouldEmitLog("warning", "warning"), true);
+  assert.equal(shouldEmitLog("error", "warning"), true);
+  assert.equal(shouldEmitLog("critical", "warning"), true);
+
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const orgRoot = resolve(repoRoot, "..");
+  const ctx = makeContext(repoRoot);
+  const logLevelState: McpLogLevelState = { level: "debug" };
+
+  // Set level to warning via handleMcpMessage with shared state
+  const setLevelRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "lvl-1",
+      method: "logging/setLevel",
+      params: { level: "warning" },
+    },
+    ctx,
+    { logLevelState },
+  );
+  assert.deepEqual(setLevelRes, { jsonrpc: "2.0", id: "lvl-1", result: {} });
+  assert.equal(logLevelState.level, "warning");
+
+  // Run super_mesh_run with a cycle so orchestrator emits info (mesh_hop_dispatch) and warning (mesh_cycle_detected)
+  const filteredNotifs: Array<Record<string, unknown>> = [];
+  const meshCall = {
+    jsonrpc: "2.0",
+    id: "mesh-1",
+    method: "tools/call",
+    params: {
+      name: "super_mesh_run",
+      arguments: {
+        path: orgRoot,
+        steps: [
+          { node: "super-cli", tool: "super_status", arguments: {} },
+          { node: "super-cli", tool: "super_status", arguments: {} },
+        ],
+      },
+      _meta: { progressToken: "tok-warn" },
+    },
+  };
+  await handleMcpMessage(meshCall, ctx, {
+    logLevelState,
+    sendNotification: (frame) => filteredNotifs.push(frame),
+  });
+
+  const filteredLogs = filteredNotifs.filter((n) => n.method === "notifications/message");
+  assert.ok(
+    filteredLogs.every((n) => {
+      const lvl = (n.params as { level?: string })?.level;
+      return lvl !== "debug" && lvl !== "info" && lvl !== "notice";
+    }),
+    "Expected debug/info/notice notifications to be suppressed at warning level",
+  );
+  assert.ok(
+    filteredLogs.some((n) => (n.params as { level?: string })?.level === "warning"),
+    "Expected warning notification to be delivered at warning level",
+  );
+
+  // Verify stdio transport persists logging/setLevel across requests in the same session
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let rawOut = "";
+  output.setEncoding("utf8");
+  output.on("data", (chunk: string) => {
+    rawOut += chunk;
+  });
+
+  const serverDone = startMcpStdioServer(ctx, { input, output });
+  input.write(
+    `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "logging/setLevel",
+      params: { level: "warning" },
+    })}\n`,
+  );
+  input.write(
+    `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "super_mesh_run",
+        arguments: {
+          path: orgRoot,
+          steps: [
+            { node: "super-cli", tool: "super_status", arguments: {} },
+            { node: "nonexistent-mesh-node", tool: "super_status", arguments: {} },
+          ],
+        },
+      },
+    })}\n`,
+  );
+  input.end();
+  await serverDone;
+
+  const stdioFrames = rawOut
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { id?: unknown; method?: string; params?: { level?: string } });
+
+  const stdioLogs = stdioFrames.filter((f) => f.method === "notifications/message");
+  assert.ok(
+    stdioLogs.every((f) => f.params?.level !== "debug" && f.params?.level !== "info"),
+    "Expected stdio server to suppress debug/info logs after logging/setLevel warning",
+  );
+  assert.ok(
+    stdioLogs.some((f) => f.params?.level === "error"),
+    "Expected stdio server to deliver error logs at warning level",
+  );
 });
