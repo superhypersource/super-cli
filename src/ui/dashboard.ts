@@ -13,6 +13,11 @@ const SYNCED_TOKENS_CSS = readFileSync(
   "utf8"
 );
 
+const SYNCED_ARIA_WIDGETS_JS = readFileSync(
+  new URL("../../design/aria-widgets.js", import.meta.url),
+  "utf8"
+);
+
 function escapeHtml(input: string): string {
   return input
     .replaceAll("&", "&amp;")
@@ -1052,7 +1057,7 @@ ${SYNCED_TOKENS_CSS}
           </div>
         </div>
         <div id="scan-banner" class="scan-banner">
-          <div>
+          <div role="status" aria-live="polite" aria-atomic="true">
             <div id="scan-status-title" style="font-weight: 600; font-size: 13px;">Ready</div>
             <div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">Run scan to inspect directory</div>
           </div>
@@ -1067,10 +1072,10 @@ ${SYNCED_TOKENS_CSS}
           <span style="font-weight: 600;">CLI Command Runner</span>
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <div id="cli-cmd-tabs" class="seg-group" role="tablist" aria-label="CLI commands"></div>
-            <button id="json-toggle" type="button" class="btn-secondary mono">--json</button>
+            <button id="json-toggle" type="button" class="btn-secondary mono" aria-pressed="false">--json</button>
           </div>
         </div>
-        <div class="terminal-box">
+        <div id="cli-output-panel" class="terminal-box" role="tabpanel" tabindex="0">
           <div id="cli-error-panel" class="error-panel hidden" role="alert">
             <div class="error-panel-head">
               <span id="cli-error-title" class="error-panel-title">CLI Request Error</span>
@@ -1085,19 +1090,19 @@ ${SYNCED_TOKENS_CSS}
       <div class="console-panel">
         <div class="console-bar">
           <span style="font-weight: 600;">MCP JSON-RPC 2.0 Inspector</span>
-          <div class="seg-group" role="tablist" aria-label="Inspector sections">
-            <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
-            <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
+          <div id="inspector-tabs" class="seg-group" role="tablist" aria-label="Inspector sections">
+            <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="inspector-tools-view" tabindex="0" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
+            <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="inspector-resources-view" tabindex="-1" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
           </div>
         </div>
 
-        <div id="inspector-tools-view" class="inspector-body">
+        <div id="inspector-tools-view" class="inspector-body" role="tabpanel" aria-labelledby="inspector-tab-tools" tabindex="0">
           <div class="inspector-subbar">
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <select id="mcp-tool-select" class="mcp-select" aria-label="Select MCP tool"></select>
-              <div class="seg-group" role="tablist" aria-label="Request editor mode">
-                <button id="mode-form-btn" type="button" class="seg-btn active" data-editor-mode="form">Form</button>
-                <button id="mode-raw-btn" type="button" class="seg-btn" data-editor-mode="raw">Raw JSON-RPC</button>
+              <div id="editor-mode-tabs" class="seg-group" role="tablist" aria-label="Request editor mode">
+                <button id="mode-form-btn" type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="mcp-tool-form" tabindex="0" data-editor-mode="form">Form</button>
+                <button id="mode-raw-btn" type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="mcp-raw-wrap" tabindex="-1" data-editor-mode="raw">Raw JSON-RPC</button>
               </div>
             </div>
             <button id="send-mcp-btn" type="button" class="btn-primary" style="height: 28px;">Execute tools/call</button>
@@ -1110,9 +1115,9 @@ ${SYNCED_TOKENS_CSS}
                 <div id="mcp-tool-desc" class="tool-meta-desc">Discovering capabilities via tools/list.</div>
               </div>
 
-              <form id="mcp-tool-form" class="schema-form" novalidate></form>
+              <form id="mcp-tool-form" class="schema-form" role="tabpanel" aria-labelledby="mode-form-btn" tabindex="0" novalidate></form>
 
-              <div id="mcp-raw-wrap" class="raw-wrap hidden">
+              <div id="mcp-raw-wrap" class="raw-wrap hidden" role="tabpanel" aria-labelledby="mode-raw-btn" tabindex="0">
                 <div class="pane-label">
                   <span>REQUEST PAYLOAD</span>
                   <span class="mono" style="color: var(--cyan);">jsonrpc: "2.0"</span>
@@ -1125,7 +1130,7 @@ ${SYNCED_TOKENS_CSS}
               <div class="pane-label">
                 <span>RESPONSE</span>
                 <div style="display: flex; align-items: center; gap: 6px;">
-                  <span id="mcp-res-status" class="pill">—</span>
+                  <span id="mcp-res-status" class="pill" role="status" aria-live="polite" aria-atomic="true">—</span>
                   <span id="mcp-latency" class="mono" style="color: var(--emerald);">—</span>
                 </div>
               </div>
@@ -1141,7 +1146,7 @@ ${SYNCED_TOKENS_CSS}
           </div>
         </div>
 
-        <div id="inspector-resources-view" class="inspector-body hidden">
+        <div id="inspector-resources-view" class="inspector-body hidden" role="tabpanel" aria-labelledby="inspector-tab-resources" tabindex="0">
           <div class="inspector-subbar">
             <span class="mono" style="font-size: 11.5px; color: var(--text-secondary);">resources/list → resources/read</span>
             <button id="refresh-resources-btn" type="button" class="btn-secondary">Refresh Resources</button>
@@ -1180,6 +1185,7 @@ ${SYNCED_TOKENS_CSS}
   </main>
 
   <script>
+${SYNCED_ARIA_WIDGETS_JS}
     const MISSION_CONTROL_MODE = ${serializeForScript(mode)};
     const IS_DEMO_MODE = MISSION_CONTROL_MODE === 'demo';
     ${demoScriptBlock}
@@ -1610,12 +1616,46 @@ ${SYNCED_TOKENS_CSS}
       }
     }
 
+    const editorModeTabsController = window.SHS_ARIA
+      ? window.SHS_ARIA.initTabs(document.getElementById('editor-mode-tabs'), {
+          managePanels: true,
+          hiddenClass: 'hidden',
+          onSelect: (btn) => {
+            const next = btn.getAttribute('data-editor-mode');
+            if (next) setEditorMode(next);
+          },
+        })
+      : null;
+
+    const inspectorTabsController = window.SHS_ARIA
+      ? window.SHS_ARIA.initTabs(document.getElementById('inspector-tabs'), {
+          managePanels: true,
+          hiddenClass: 'hidden',
+          onSelect: (btn) => {
+            const next = btn.getAttribute('data-inspector-tab');
+            if (next) setInspectorTab(next);
+          },
+        })
+      : null;
+
+    let cliTabsController = null;
+
     function setEditorMode(nextMode) {
       editorMode = nextMode;
-      document.getElementById('mode-form-btn').classList.toggle('active', nextMode === 'form');
-      document.getElementById('mode-raw-btn').classList.toggle('active', nextMode === 'raw');
-      mcpFormEl.classList.toggle('hidden', nextMode !== 'form');
-      mcpRawWrapEl.classList.toggle('hidden', nextMode !== 'raw');
+      const formBtn = document.getElementById('mode-form-btn');
+      const rawBtn = document.getElementById('mode-raw-btn');
+      formBtn.classList.toggle('active', nextMode === 'form');
+      rawBtn.classList.toggle('active', nextMode === 'raw');
+      if (editorModeTabsController) {
+        editorModeTabsController.selectTab(nextMode === 'form' ? formBtn : rawBtn);
+      } else {
+        formBtn.setAttribute('aria-selected', String(nextMode === 'form'));
+        rawBtn.setAttribute('aria-selected', String(nextMode === 'raw'));
+        formBtn.setAttribute('tabindex', nextMode === 'form' ? '0' : '-1');
+        rawBtn.setAttribute('tabindex', nextMode === 'raw' ? '0' : '-1');
+        mcpFormEl.classList.toggle('hidden', nextMode !== 'form');
+        mcpRawWrapEl.classList.toggle('hidden', nextMode !== 'raw');
+      }
       if (nextMode === 'form' && rawModified) {
         syncFormFromRawEditor();
       } else if (nextMode === 'raw' && !rawModified) {
@@ -1631,12 +1671,18 @@ ${SYNCED_TOKENS_CSS}
       const resView = document.getElementById('inspector-resources-view');
 
       toolsBtn.classList.toggle('active', tab === 'tools');
-      toolsBtn.setAttribute('aria-selected', String(tab === 'tools'));
       resBtn.classList.toggle('active', tab === 'resources');
-      resBtn.setAttribute('aria-selected', String(tab === 'resources'));
 
-      toolsView.classList.toggle('hidden', tab !== 'tools');
-      resView.classList.toggle('hidden', tab !== 'resources');
+      if (inspectorTabsController) {
+        inspectorTabsController.selectTab(tab === 'tools' ? toolsBtn : resBtn);
+      } else {
+        toolsBtn.setAttribute('aria-selected', String(tab === 'tools'));
+        resBtn.setAttribute('aria-selected', String(tab === 'resources'));
+        toolsBtn.setAttribute('tabindex', tab === 'tools' ? '0' : '-1');
+        resBtn.setAttribute('tabindex', tab === 'resources' ? '0' : '-1');
+        toolsView.classList.toggle('hidden', tab !== 'tools');
+        resView.classList.toggle('hidden', tab !== 'resources');
+      }
 
       if (tab === 'resources' && discoveredResources.length > 0 && !activeResourceUri) {
         void readResource(discoveredResources[0].uri);
@@ -1656,8 +1702,10 @@ ${SYNCED_TOKENS_CSS}
         const cmdLabel = deriveCliCommandLabel(tool.name);
         const btn = document.createElement('button');
         btn.type = 'button';
+        btn.id = 'cli-tab-' + tool.name.replace(/[^a-zA-Z0-9_-]/g, '-');
         btn.className = 'seg-btn';
         btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-controls', 'cli-output-panel');
         btn.setAttribute('data-tool', tool.name);
         btn.setAttribute('data-cmd', cmdLabel);
         btn.textContent = cmdLabel;
@@ -1671,6 +1719,20 @@ ${SYNCED_TOKENS_CSS}
 
       if (!activeCliToolName || !getToolByName(activeCliToolName)) {
         activeCliToolName = discoveredTools[0] ? discoveredTools[0].name : '';
+      }
+
+      if (window.SHS_ARIA) {
+        cliTabsController = window.SHS_ARIA.initTabs(cliTabsEl, {
+          sharedPanelId: 'cli-output-panel',
+          onSelect: (btn) => {
+            const toolName = btn.getAttribute('data-tool');
+            if (toolName) {
+              activeCliToolName = toolName;
+              updateActiveCliTabStyle();
+              void runCliTab();
+            }
+          },
+        });
       }
       updateActiveCliTabStyle();
 
@@ -1691,11 +1753,19 @@ ${SYNCED_TOKENS_CSS}
     }
 
     function updateActiveCliTabStyle() {
+      let activeBtn = null;
       cliTabsEl.querySelectorAll('[data-tool]').forEach((btn) => {
         const isActive = btn.getAttribute('data-tool') === activeCliToolName;
         btn.classList.toggle('active', isActive);
-        btn.setAttribute('aria-selected', String(isActive));
+        if (isActive) activeBtn = btn;
+        if (!cliTabsController) {
+          btn.setAttribute('aria-selected', String(isActive));
+          btn.setAttribute('tabindex', isActive ? '0' : '-1');
+        }
       });
+      if (cliTabsController && activeBtn) {
+        cliTabsController.selectTab(activeBtn);
+      }
     }
 
     function renderDiscoveredResources() {
@@ -2098,9 +2168,19 @@ ${SYNCED_TOKENS_CSS}
         : (result.summary + '\\n\\n' + JSON.stringify(result.data, null, 2)));
     }
 
-    document.getElementById('json-toggle').addEventListener('click', (e) => {
+    const jsonToggleEl = document.getElementById('json-toggle');
+    const jsonToggleController = window.SHS_ARIA
+      ? window.SHS_ARIA.initToggleButton(jsonToggleEl, { pressed: jsonMode })
+      : null;
+
+    jsonToggleEl.addEventListener('click', (e) => {
       jsonMode = !jsonMode;
       e.currentTarget.classList.toggle('active', jsonMode);
+      if (jsonToggleController) {
+        jsonToggleController.setPressed(jsonMode);
+      } else {
+        e.currentTarget.setAttribute('aria-pressed', String(jsonMode));
+      }
       void runCliTab();
     });
 
