@@ -962,6 +962,16 @@ ${SYNCED_TOKENS_CSS}
         border-top: 1px solid var(--border);
       }
     }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation: none !important;
+        transition: none !important;
+        scroll-behavior: auto !important;
+      }
+    }
   </style>
 </head>
 <body data-mission-control-mode="${mode}">

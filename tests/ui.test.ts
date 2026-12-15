@@ -534,3 +534,10 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
   }
 });
+
+test("renderMissionControlHtml includes prefers-reduced-motion CSS guard", () => {
+  const html = renderMissionControlHtml("superhypersource/super-cli");
+  assert.match(html, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(html, /transition:\s*none !important;/);
+  assert.match(html, /animation:\s*none !important;/);
+});
