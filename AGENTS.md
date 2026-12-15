@@ -24,6 +24,8 @@ Instructions for AI coding agents and human contributors working in `super-cli`.
 ```bash
 npm run typecheck
 npm test
+# Preview GitHub Actions annotations and step summary locally:
+GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY=/tmp/super-cli-summary.md npm test
 npm run doctor
 npm run scan
 node src/cli.ts --help
