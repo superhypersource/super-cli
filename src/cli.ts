@@ -3,8 +3,6 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
 import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
-import { startMcpStdioServer } from "./mcp/server.ts";
-import { startUiServer } from "./ui/server.ts";
 import type {
   DoctorReport,
   MeshReport,
@@ -263,11 +261,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   };
 
   if (args.command === "mcp") {
+    const { startMcpStdioServer } = await import("./mcp/server.ts");
     await startMcpStdioServer(ctx);
     return 0;
   }
 
   if (args.command === "ui") {
+    const { startUiServer } = await import("./ui/server.ts");
     const port = args.port ?? 4173;
     const server = await startUiServer(ctx, port);
     const addr = server.address();
