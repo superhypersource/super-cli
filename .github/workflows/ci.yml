@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   verify:
-    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
+    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@e8c1c19defa864936651165607cb95ec59b9d09b # v1
     with:
       node-version: '22'
       install-command: 'npm ci'
@@ -25,6 +25,10 @@ jobs:
       typecheck-command: 'npm run typecheck'
       test-command: 'npm test'
       extra-verify-command: 'node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null'
+      run-design-system-verify: true
+      check-hardcoded-hex: true
+      design-system-ref: 'e8c1c19defa864936651165607cb95ec59b9d09b'
+      design-tokens-map: 'design/tokens.css=static/super-cli.tokens.css'
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@c1e589bf733a74131b479025a0b428aa5b8f1e78 # v1
