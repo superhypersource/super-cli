@@ -44,13 +44,36 @@ async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unk
   return JSON.parse(raw);
 }
 
-function getExpectedLoopbackHost(server: Server): string | null {
+function getAllowedLoopbackHosts(server: Server): Set<string> {
   const addr = server.address();
-  if (!addr || typeof addr !== "object") {
-    return null;
+  if (!addr || typeof addr !== "object" || !addr.port) {
+    return new Set();
   }
-  const host = addr.family === "IPv6" ? `[${addr.address}]` : addr.address;
-  return `${host}:${addr.port}`.toLowerCase();
+  const boundHost = addr.family === "IPv6" ? `[${addr.address}]` : addr.address;
+  const hosts = new Set<string>([`${boundHost}:${addr.port}`.toLowerCase()]);
+  if (addr.address === "127.0.0.1" || addr.address === "::1") {
+    hosts.add(`127.0.0.1:${addr.port}`);
+    hosts.add(`localhost:${addr.port}`);
+  }
+  return hosts;
+}
+
+function validateHostHeader(
+  req: IncomingMessage,
+  server: Server,
+): { ok: true; host: string } | { ok: false; error: string } {
+  const allowedHosts = getAllowedLoopbackHosts(server);
+  if (allowedHosts.size === 0) {
+    return { ok: false, error: "Forbidden: server loopback address unavailable" };
+  }
+
+  const hostHeader = req.headers.host;
+  const normalizedHost = typeof hostHeader === "string" ? hostHeader.trim().toLowerCase() : "";
+  if (!normalizedHost || !allowedHosts.has(normalizedHost)) {
+    return { ok: false, error: "Forbidden: invalid Host header" };
+  }
+
+  return { ok: true, host: normalizedHost };
 }
 
 function isJsonContentType(header: string | string[] | undefined): boolean {
@@ -76,21 +99,16 @@ function validateApiRequest(
   server: Server,
   csrfToken: string,
 ): string | null {
-  const expectedHost = getExpectedLoopbackHost(server);
-  if (!expectedHost) {
-    return "Forbidden: server loopback address unavailable";
-  }
-
-  const hostHeader = req.headers.host;
-  if (typeof hostHeader !== "string" || hostHeader.trim().toLowerCase() !== expectedHost) {
-    return "Forbidden: invalid Host header";
+  const hostCheck = validateHostHeader(req, server);
+  if (!hostCheck.ok) {
+    return hostCheck.error;
   }
 
   const originHeader = req.headers.origin;
   if (originHeader !== undefined) {
     if (
       typeof originHeader !== "string" ||
-      originHeader.trim().toLowerCase() !== `http://${expectedHost}`
+      originHeader.trim().toLowerCase() !== `http://${hostCheck.host}`
     ) {
       return "Forbidden: invalid Origin header";
     }
@@ -122,6 +140,11 @@ export function createUiServer(ctx: ToolContext, options: UiServerOptions = {}):
     const pathname = (req.url ?? "/").split("?")[0];
 
     if (method === "GET" && pathname === "/") {
+      const hostCheck = validateHostHeader(req, server);
+      if (!hostCheck.ok) {
+        sendJson(res, 403, { ok: false, error: hostCheck.error });
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",

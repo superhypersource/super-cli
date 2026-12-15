@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS } from "../core/tools.ts";
+import { MCP_PROTOCOL_VERSION } from "../mcp/server.ts";
 export type MissionControlMode = "live" | "demo";
 
 export interface RenderMissionControlOptions {
@@ -172,7 +173,7 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
           jsonrpc: '2.0',
           id,
           result: {
-            protocolVersion: '2024-11-05',
+            protocolVersion: ${serializeForScript(MCP_PROTOCOL_VERSION)},
             capabilities: { tools: {}, resources: {} },
             serverInfo: { name: '${cliName}', version: '${cliVersion}' }
           }
@@ -1940,7 +1941,7 @@ ${SYNCED_TOKENS_CSS}
         id: nextRpcId(),
         method: 'initialize',
         params: {
-          protocolVersion: '2024-11-05',
+          protocolVersion: ${serializeForScript(MCP_PROTOCOL_VERSION)},
           capabilities: {},
           clientInfo: { name: 'super-cli-mission-control', version: '${CLI_VERSION}' }
         }
@@ -1962,7 +1963,7 @@ ${SYNCED_TOKENS_CSS}
       if (IS_DEMO_MODE) {
         setMcpStatusPill('demo', 'MCP: simulated demo');
       } else {
-        setMcpStatusPill('ok', proto ? ('MCP stdio: ready (' + proto + ')') : 'MCP stdio: ready');
+        setMcpStatusPill('ok', proto ? ('MCP HTTP: ready (' + proto + ')') : 'MCP HTTP: ready');
       }
 
       const [toolsRes, resourcesRes] = await Promise.all([

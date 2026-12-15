@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
 import { CORE_TOOLS } from "../src/core/tools.ts";
+import { MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 import { renderMissionControlHtml } from "../src/ui/dashboard.ts";
 import { CSRF_HEADER_NAME, createUiServer } from "../src/ui/server.ts";
 
@@ -13,18 +14,19 @@ function extractCsrfToken(html: string): string {
   return match[1];
 }
 
-function rawHttpPost(
+function rawHttpRequest(
   port: number,
+  method: "GET" | "POST",
   path: string,
   headers: Record<string, string>,
-  body: string,
+  body?: string,
 ): Promise<{ statusCode: number; headers: Record<string, string | string[] | undefined>; body: string }> {
   return new Promise((resolveReq, rejectReq) => {
     const req = httpRequest(
       {
         host: "127.0.0.1",
         port,
-        method: "POST",
+        method,
         path,
         headers,
       },
@@ -41,9 +43,20 @@ function rawHttpPost(
       },
     );
     req.on("error", rejectReq);
-    req.write(body);
+    if (body !== undefined) {
+      req.write(body);
+    }
     req.end();
   });
+}
+
+function rawHttpPost(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+  body: string,
+): Promise<{ statusCode: number; headers: Record<string, string | string[] | undefined>; body: string }> {
+  return rawHttpRequest(port, "POST", path, headers, body);
 }
 
 test("UI server serves Mission Control HTML with CSRF token and executes live tools + MCP calls", async () => {
@@ -332,7 +345,51 @@ test("UI server rejects cross-origin, text/plain, invalid Host, and missing/bad 
         body,
       );
       assert.equal(forgedHostRes.statusCode, 403, `Expected 403 for forged Host on ${endpoint}`);
+
+      // 7. Cross-host loopback Origin mismatch (localhost Host with 127.0.0.1 Origin)
+      const localhostToIpOriginRes = await rawHttpPost(
+        addr.port,
+        endpoint,
+        {
+          Host: `localhost:${addr.port}`,
+          Origin: `http://127.0.0.1:${addr.port}`,
+          "Content-Type": "application/json",
+          [CSRF_HEADER_NAME]: csrfToken,
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+        body,
+      );
+      assert.equal(
+        localhostToIpOriginRes.statusCode,
+        403,
+        `Expected 403 for localhost Host with 127.0.0.1 Origin on ${endpoint}`,
+      );
+
+      // 8. Cross-host loopback Origin mismatch (127.0.0.1 Host with localhost Origin)
+      const ipToLocalhostOriginRes = await rawHttpPost(
+        addr.port,
+        endpoint,
+        {
+          Host: `127.0.0.1:${addr.port}`,
+          Origin: `http://localhost:${addr.port}`,
+          "Content-Type": "application/json",
+          [CSRF_HEADER_NAME]: csrfToken,
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+        body,
+      );
+      assert.equal(
+        ipToLocalhostOriginRes.statusCode,
+        403,
+        `Expected 403 for 127.0.0.1 Host with localhost Origin on ${endpoint}`,
+      );
     }
+
+    // 9. Forged Host header on GET /
+    const forgedGetRes = await rawHttpRequest(addr.port, "GET", "/", {
+      Host: `evil.example:${addr.port}`,
+    });
+    assert.equal(forgedGetRes.statusCode, 403, "Expected 403 for forged Host on GET /");
 
     assert.equal(backendInvoked, false, "Rejected requests must not invoke any tool");
   } finally {
@@ -370,6 +427,10 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
     assert.ok(liveHtml.includes("resources/read"));
     assert.ok(liveHtml.includes("mcp-tool-form"));
     assert.ok(liveHtml.includes("mcp-error-panel"));
+    assert.ok(liveHtml.includes(MCP_PROTOCOL_VERSION));
+    assert.ok(!liveHtml.includes("2024-11-05"));
+    assert.ok(liveHtml.includes("MCP HTTP: ready"));
+    assert.ok(!liveHtml.includes("MCP stdio: ready"));
 
     const authHeaders = {
       "Content-Type": "application/json",
@@ -523,6 +584,112 @@ test("UI server rejects oversized JSON payloads with HTTP 413", async () => {
   }
 });
 
+test("UI server allows localhost:<port> on GET /, POST /api/run, and POST /api/mcp with matching Origin", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const server = createUiServer({
+    cwd: repoRoot,
+    backend: createRuntimeBackend(),
+  });
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const localhostHost = `localhost:${addr.port}`;
+    const localhostOrigin = `http://${localhostHost}`;
+
+    const getRes = await rawHttpRequest(addr.port, "GET", "/", {
+      Host: localhostHost,
+    });
+    assert.equal(getRes.statusCode, 200);
+    assert.ok(getRes.body.includes(MCP_PROTOCOL_VERSION));
+    assert.ok(!getRes.body.includes("2024-11-05"));
+    assert.ok(getRes.body.includes("MCP HTTP: ready"));
+    assert.ok(!getRes.body.includes("MCP stdio: ready"));
+
+    const csrfToken = extractCsrfToken(getRes.body);
+
+    const runBody = JSON.stringify({ tool: "super_status", arguments: {} });
+    const runRes = await rawHttpPost(
+      addr.port,
+      "/api/run",
+      {
+        Host: localhostHost,
+        Origin: localhostOrigin,
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+        "Content-Length": String(Buffer.byteLength(runBody)),
+      },
+      runBody,
+    );
+    assert.equal(runRes.statusCode, 200);
+    const runPayload = JSON.parse(runRes.body) as { ok: boolean; summary: string };
+    assert.equal(runPayload.ok, true);
+    assert.ok(runPayload.summary.length > 0);
+
+    const initBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "super-cli-mission-control", version: "0.1.0" },
+      },
+    });
+    const initRes = await rawHttpPost(
+      addr.port,
+      "/api/mcp",
+      {
+        Host: localhostHost,
+        Origin: localhostOrigin,
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+        "Content-Length": String(Buffer.byteLength(initBody)),
+      },
+      initBody,
+    );
+    assert.equal(initRes.statusCode, 200);
+    const initPayload = JSON.parse(initRes.body) as {
+      jsonrpc: string;
+      id: number;
+      result: { protocolVersion: string };
+    };
+    assert.equal(initPayload.jsonrpc, "2.0");
+    assert.equal(initPayload.id, 1);
+    assert.equal(initPayload.result.protocolVersion, MCP_PROTOCOL_VERSION);
+
+    const toolsBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+      params: {},
+    });
+    const toolsRes = await rawHttpPost(
+      addr.port,
+      "/api/mcp",
+      {
+        Host: localhostHost,
+        Origin: localhostOrigin,
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+        "Content-Length": String(Buffer.byteLength(toolsBody)),
+      },
+      toolsBody,
+    );
+    assert.equal(toolsRes.statusCode, 200);
+    const toolsPayload = JSON.parse(toolsRes.body) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    assert.equal(toolsPayload.result.tools.length, CORE_TOOLS.length);
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
+});
+
 test("renderMissionControlHtml renders explicit demo mode with all registered tools", () => {
   const demoHtml = renderMissionControlHtml("superhypersource/super-cli", { mode: "demo" });
   assert.ok(demoHtml.includes('data-mission-control-mode="demo"'));
@@ -530,6 +697,10 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
   assert.ok(demoHtml.includes('id="demo-mode-badge"'));
   assert.ok(demoHtml.includes("DEMO MODE"));
   assert.ok(demoHtml.includes("super://runtime"));
+  assert.ok(demoHtml.includes(MCP_PROTOCOL_VERSION));
+  assert.ok(!demoHtml.includes("2024-11-05"));
+  assert.ok(demoHtml.includes("MCP HTTP: ready"));
+  assert.ok(!demoHtml.includes("MCP stdio: ready"));
   for (const tool of CORE_TOOLS) {
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
   }
