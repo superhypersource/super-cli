@@ -17,6 +17,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS, executeCoreTool, findToolByName } from "../core/tools.ts";
 import type {
+  CoreToolDefinition,
   JsonRpcId,
   JsonRpcResponse,
   McpLogEntry,
@@ -38,10 +39,20 @@ export interface McpStdioServerOptions {
   output?: Writable;
 }
 
-const schemaValidator = new AjvJsonSchemaValidator();
-const toolValidators = new Map(
-  CORE_TOOLS.map((tool) => [tool.name, schemaValidator.getValidator(tool.inputSchema)]),
-);
+type ToolValidator = ReturnType<AjvJsonSchemaValidator["getValidator"]>;
+
+let schemaValidator: AjvJsonSchemaValidator | undefined;
+const toolValidators = new Map<string, ToolValidator>();
+
+function getToolValidator(tool: CoreToolDefinition): ToolValidator {
+  let validator = toolValidators.get(tool.name);
+  if (!validator) {
+    schemaValidator ??= new AjvJsonSchemaValidator();
+    validator = schemaValidator.getValidator(tool.inputSchema);
+    toolValidators.set(tool.name, validator);
+  }
+  return validator;
+}
 
 function errorResponse(
   id: JsonRpcId,
@@ -220,15 +231,13 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
     }
 
     const toolArgs = (rawArgs ?? {}) as Record<string, unknown>;
-    const validator = toolValidators.get(toolName);
-    if (validator) {
-      const validation = validator(toolArgs);
-      if (!validation.valid) {
-        throw new McpError(
-          ErrorCode.InvalidParams,
-          `Invalid arguments for ${toolName}: ${validation.errorMessage ?? "schema validation failed"}`,
-        );
-      }
+    const validator = getToolValidator(tool);
+    const validation = validator(toolArgs);
+    if (!validation.valid) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Invalid arguments for ${toolName}: ${validation.errorMessage ?? "schema validation failed"}`,
+      );
     }
 
     const meta =
