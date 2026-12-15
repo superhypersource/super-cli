@@ -125,6 +125,7 @@ test("super-cli MCP server declares logging capability, emits notifications/prog
 test("shared MCP 2025-03-26 conformance suite validates super-cli and all available sibling repos", async () => {
   const superCliRoot = resolve(import.meta.dirname, "..");
   const orgRoot = resolve(superCliRoot, "..");
+  const strict = process.env.MCP_CONFORMANCE_STRICT === "1";
 
   const targets: Array<{
     node: string;
@@ -141,7 +142,7 @@ test("shared MCP 2025-03-26 conformance suite validates super-cli and all availa
     {
       node: "devstack-box",
       dir: resolve(orgRoot, "devstack-box"),
-      required: false,
+      required: strict,
       progressToolCall: {
         name: "devstack_plan_idea",
         arguments: { idea: "Simple blog with Postgres" },
@@ -150,7 +151,7 @@ test("shared MCP 2025-03-26 conformance suite validates super-cli and all availa
     {
       node: "hypergit",
       dir: resolve(orgRoot, "hypergit"),
-      required: false,
+      required: strict,
       progressToolCall: {
         name: "hypergit_inspect_repo",
         arguments: { demo: true },
@@ -159,7 +160,11 @@ test("shared MCP 2025-03-26 conformance suite validates super-cli and all availa
     {
       node: "repostitch",
       dir: resolve(orgRoot, "repostitch"),
-      required: false,
+      required: strict,
+      progressToolCall: {
+        name: "repostitch_status",
+        arguments: {},
+      },
     },
   ];
 
@@ -168,6 +173,10 @@ test("shared MCP 2025-03-26 conformance suite validates super-cli and all availa
     if (!present && !target.required) {
       continue;
     }
+    assert.ok(
+      present,
+      `Missing required sibling repository "${target.node}" at ${target.dir} (MCP_CONFORMANCE_STRICT=1)`,
+    );
 
     const spec = await resolveNodeServerSpec(target.node, target.dir);
     if (!spec && !target.required) {

@@ -31,3 +31,8 @@ jobs:
     with:
       run-npm-audit: true
       npm-audit-level: 'high'
+
+  mcp-conformance:
+    uses: superhypersource/.github/.github/workflows/reusable-mcp-conformance-v1.yml@main
+    with:
+      current-repo: 'super-cli'
