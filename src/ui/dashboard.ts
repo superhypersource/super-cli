@@ -1071,12 +1071,12 @@ ${SYNCED_TOKENS_CSS}
           </div>
         </div>
         <div class="terminal-box">
-          <div id="cli-error-panel" class="error-panel hidden" role="alert">
-            <div class="error-panel-head">
-              <span id="cli-error-title" class="error-panel-title">CLI Request Error</span>
+          <div id="cli-error-panel" class="shs-alert shs-alert--error error-panel hidden" role="alert">
+            <div class="shs-alert-head error-panel-head">
+              <span id="cli-error-title" class="shs-alert-title error-panel-title">CLI Request Error</span>
               <span id="cli-error-code" class="pill pill-rose">ERROR</span>
             </div>
-            <div id="cli-error-message" class="error-panel-body"></div>
+            <div id="cli-error-message" class="shs-alert-body error-panel-body"></div>
           </div>
           <pre id="cli-output" class="pre-out">Discovering tools via MCP…</pre>
         </div>
@@ -1094,7 +1094,7 @@ ${SYNCED_TOKENS_CSS}
         <div id="inspector-tools-view" class="inspector-body">
           <div class="inspector-subbar">
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <select id="mcp-tool-select" class="mcp-select" aria-label="Select MCP tool"></select>
+              <select id="mcp-tool-select" class="shs-select mcp-select" aria-label="Select MCP tool"></select>
               <div class="seg-group" role="tablist" aria-label="Request editor mode">
                 <button id="mode-form-btn" type="button" class="seg-btn active" data-editor-mode="form">Form</button>
                 <button id="mode-raw-btn" type="button" class="seg-btn" data-editor-mode="raw">Raw JSON-RPC</button>
@@ -1117,7 +1117,7 @@ ${SYNCED_TOKENS_CSS}
                   <span>REQUEST PAYLOAD</span>
                   <span class="mono" style="color: var(--cyan);">jsonrpc: "2.0"</span>
                 </div>
-                <textarea id="mcp-req" class="mcp-editor" spellcheck="false" aria-label="Raw JSON-RPC request payload"></textarea>
+                <textarea id="mcp-req" class="shs-textarea mcp-editor" spellcheck="false" aria-label="Raw JSON-RPC request payload"></textarea>
               </div>
             </div>
 
@@ -1129,12 +1129,12 @@ ${SYNCED_TOKENS_CSS}
                   <span id="mcp-latency" class="mono" style="color: var(--emerald);">—</span>
                 </div>
               </div>
-              <div id="mcp-error-panel" class="error-panel hidden" role="alert">
-                <div class="error-panel-head">
-                  <span id="mcp-error-title" class="error-panel-title"></span>
+              <div id="mcp-error-panel" class="shs-alert shs-alert--error error-panel hidden" role="alert">
+                <div class="shs-alert-head error-panel-head">
+                  <span id="mcp-error-title" class="shs-alert-title error-panel-title"></span>
                   <span id="mcp-error-code" class="pill pill-rose"></span>
                 </div>
-                <div id="mcp-error-message" class="error-panel-body"></div>
+                <div id="mcp-error-message" class="shs-alert-body error-panel-body"></div>
               </div>
               <pre id="mcp-res" class="pre-out mcp-editor" style="overflow: auto;"></pre>
             </div>
@@ -1164,12 +1164,12 @@ ${SYNCED_TOKENS_CSS}
                   <span id="mcp-resource-latency" class="mono" style="color: var(--emerald);">—</span>
                 </div>
               </div>
-              <div id="mcp-resource-error-panel" class="error-panel hidden" role="alert">
-                <div class="error-panel-head">
-                  <span id="mcp-resource-error-title" class="error-panel-title"></span>
+              <div id="mcp-resource-error-panel" class="shs-alert shs-alert--error error-panel hidden" role="alert">
+                <div class="shs-alert-head error-panel-head">
+                  <span id="mcp-resource-error-title" class="shs-alert-title error-panel-title"></span>
                   <span id="mcp-resource-error-code" class="pill pill-rose"></span>
                 </div>
-                <div id="mcp-resource-error-message" class="error-panel-body"></div>
+                <div id="mcp-resource-error-message" class="shs-alert-body error-panel-body"></div>
               </div>
               <pre id="mcp-resource-content" class="pre-out mcp-editor" style="overflow: auto;">Select a resource to inspect via resources/read.</pre>
             </div>
@@ -1491,6 +1491,7 @@ ${SYNCED_TOKENS_CSS}
 
           const checkbox = document.createElement('input');
           checkbox.type = 'checkbox';
+          checkbox.className = 'shs-checkbox';
           checkbox.id = fieldId;
           checkbox.checked = Boolean(state[propName]);
           checkbox.setAttribute('data-arg-name', propName);
