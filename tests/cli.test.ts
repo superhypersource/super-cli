@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { parseCliArgs, runCli } from "../src/cli.ts";
+import { formatHelpText, parseCliArgs, runCli } from "../src/cli.ts";
+import { DEFAULT_UI_PORT, loadProjectConfig, resolveUiPort } from "../src/core/config.ts";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
-import { CORE_TOOLS } from "../src/core/tools.ts";
+import { CORE_TOOLS, executeCoreTool } from "../src/core/tools.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -425,4 +426,323 @@ test("runCli status default terminal output preserves single-line summary", asyn
   assert.equal(out.length, 1);
   assert.match(out[0], /^super-cli v/);
   assert.ok(!out[0].includes("\n"));
+});
+
+test("parseCliArgs parses init flags and formatHelpText documents init, --dry-run, and --force", () => {
+  const parsed = parseCliArgs(["init", "--dry-run", "--force", "--path", "./starter"]);
+  assert.equal(parsed.command, "init");
+  assert.equal(parsed.dryRun, true);
+  assert.equal(parsed.force, true);
+  assert.equal(parsed.path, "./starter");
+
+  const help = formatHelpText();
+  assert.match(help, /\binit\b/);
+  assert.match(help, /\bsuper_init\b/);
+  assert.match(help, /--dry-run/);
+  assert.match(help, /--force/);
+});
+
+test("runCli init --dry-run previews planned files without writing to disk", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-init-dry-"));
+  try {
+    const jsonRun = createTestIo(tempDir);
+    const jsonCode = await runCli(["init", "--dry-run", "--json"], jsonRun.io);
+    assert.equal(jsonCode, 0);
+    assert.equal(jsonRun.err.length, 0);
+
+    const payload = JSON.parse(jsonRun.out.join("\n")) as {
+      ok: boolean;
+      summary: string;
+      data: {
+        dryRun: boolean;
+        planned: string[];
+        created: string[];
+        skipped: string[];
+      };
+    };
+    assert.equal(payload.ok, true);
+    assert.equal(payload.data.dryRun, true);
+    assert.deepEqual(payload.data.planned, [
+      "AGENTS.md",
+      "LICENSE",
+      ".gitignore",
+      "design/",
+      "super.json",
+    ]);
+    assert.deepEqual(payload.data.created, []);
+    assert.deepEqual(payload.data.skipped, []);
+
+    const humanRun = createTestIo(tempDir);
+    const humanCode = await runCli(["init", "--dry-run"], humanRun.io);
+    assert.equal(humanCode, 0);
+    const humanOutput = humanRun.out.join("\n");
+    assert.match(humanOutput, /Init \[dry-run\]: 5 planned, 0 skipped/);
+    assert.match(humanOutput, /\[PLANNED\] AGENTS\.md \(would create\)/);
+    assert.match(humanOutput, /\[PLANNED\] super\.json \(would create\)/);
+
+    const files = await readdir(tempDir);
+    assert.deepEqual(files, [], "Dry-run must write nothing to disk");
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runCli init scaffolds Manifesto files and starter super.json, passes doctor and scan, and respects --force", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-init-run-"));
+  try {
+    // 1. Initial scaffold
+    const firstRun = createTestIo(tempDir);
+    const firstCode = await runCli(["init"], firstRun.io);
+    assert.equal(firstCode, 0);
+    assert.equal(firstRun.err.length, 0);
+    const firstOut = firstRun.out.join("\n");
+    assert.match(firstOut, /Init: 5 created, 0 skipped/);
+    assert.match(firstOut, /\[CREATED\] AGENTS\.md/);
+    assert.match(firstOut, /\[CREATED\] super\.json/);
+
+    const gitignore = await readFile(join(tempDir, ".gitignore"), "utf8");
+    assert.ok(gitignore.includes("super.local.json"), "Starter .gitignore must ignore super.local.json");
+
+    // 2. Subsequent doctor --json reports healthy: true and scan passes
+    const doctorRun = createTestIo(tempDir);
+    const doctorCode = await runCli(["doctor", "--json"], doctorRun.io);
+    assert.equal(doctorCode, 0);
+    const doctorPayload = JSON.parse(doctorRun.out.join("\n")) as {
+      ok: boolean;
+      data: { healthy: boolean };
+    };
+    assert.equal(doctorPayload.ok, true);
+    assert.equal(doctorPayload.data.healthy, true);
+
+    const scanRun = createTestIo(tempDir);
+    const scanCode = await runCli(["scan", "--json"], scanRun.io);
+    assert.equal(scanCode, 0);
+    const scanPayload = JSON.parse(scanRun.out.join("\n")) as {
+      ok: boolean;
+      data: { passed: boolean; findings: unknown[] };
+    };
+    assert.equal(scanPayload.ok, true);
+    assert.equal(scanPayload.data.passed, true);
+    assert.deepEqual(scanPayload.data.findings, []);
+
+    // 3. Re-running init preserves existing files
+    await writeFile(join(tempDir, "AGENTS.md"), "# Custom Agents\n", "utf8");
+    const secondRun = createTestIo(tempDir);
+    const secondCode = await runCli(["init", "--json"], secondRun.io);
+    assert.equal(secondCode, 0);
+    const secondPayload = JSON.parse(secondRun.out.join("\n")) as {
+      ok: boolean;
+      data: { created: string[]; skipped: string[]; overwritten: string[] };
+    };
+    assert.deepEqual(secondPayload.data.created, []);
+    assert.deepEqual(secondPayload.data.overwritten, []);
+    assert.equal(secondPayload.data.skipped.length, 5);
+    assert.equal(await readFile(join(tempDir, "AGENTS.md"), "utf8"), "# Custom Agents\n");
+
+    // 4. Running with --force overwrites existing files
+    const forceRun = createTestIo(tempDir);
+    const forceCode = await runCli(["init", "--force", "--json"], forceRun.io);
+    assert.equal(forceCode, 0);
+    const forcePayload = JSON.parse(forceRun.out.join("\n")) as {
+      ok: boolean;
+      data: { overwritten: string[]; skipped: string[] };
+    };
+    assert.ok(forcePayload.data.overwritten.includes("AGENTS.md"));
+    assert.ok(forcePayload.data.overwritten.includes("super.json"));
+    assert.ok(forcePayload.data.skipped.includes("design/"));
+    assert.notEqual(await readFile(join(tempDir, "AGENTS.md"), "utf8"), "# Custom Agents\n");
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("super_init blocks directory traversal and symlink escapes without writing files", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-cli-init-sec-"));
+  try {
+    const workspace = join(tempRoot, "workspace");
+    const outside = join(tempRoot, "outside");
+    await mkdir(workspace, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, "target.md"), "keep-me\n", "utf8");
+
+    const ctx = {
+      cwd: workspace,
+      backend: createRuntimeBackend(),
+    };
+
+    const traversalRes = await executeCoreTool("super_init", { path: "../outside" }, ctx);
+    assert.equal(traversalRes.ok, false);
+    assert.match(traversalRes.summary, /Validation error/i);
+    await assert.rejects(() => access(join(outside, "super.json")));
+
+    // Symlink at AGENTS.md pointing outside workspace must be blocked before any file is created
+    await symlink(join(outside, "target.md"), join(workspace, "AGENTS.md"));
+    const symlinkRes = await executeCoreTool("super_init", { force: true }, ctx);
+    assert.equal(symlinkRes.ok, false);
+    assert.match(symlinkRes.summary, /Validation error/i);
+    assert.equal(await readFile(join(outside, "target.md"), "utf8"), "keep-me\n");
+    await assert.rejects(() => access(join(workspace, "super.json")));
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("super.json and super.local.json discovery and precedence work across forge, mesh, and ui", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-cli-config-"));
+  try {
+    const repoDir = join(tempRoot, "my-repo");
+    const subDir = join(repoDir, "packages", "web");
+    await mkdir(join(repoDir, ".git"), { recursive: true });
+    await mkdir(join(repoDir, "design"), { recursive: true });
+    await mkdir(join(repoDir, "src", "mcp"), { recursive: true });
+    await mkdir(subDir, { recursive: true });
+    await Promise.all([
+      writeFile(join(repoDir, "AGENTS.md"), "# agents\n", "utf8"),
+      writeFile(join(repoDir, "LICENSE"), "MIT\n", "utf8"),
+      writeFile(join(repoDir, ".gitignore"), "super.local.json\n", "utf8"),
+      writeFile(join(repoDir, "src", "mcp", "server.ts"), "export {};\n", "utf8"),
+    ]);
+
+    // Write project super.json at repo root
+    await writeFile(
+      join(repoDir, "super.json"),
+      JSON.stringify({
+        ui: { port: 4242 },
+        forge: {
+          sector: "healthcare",
+          brand: "ProjectCare",
+          query: "clinic scheduler",
+          out: "forged-default",
+          execute: false,
+        },
+        mesh: {
+          strict: false,
+          probe: false,
+        },
+      }),
+      "utf8",
+    );
+
+    // Write personal super.local.json overriding brand and ui.port
+    await writeFile(
+      join(repoDir, "super.local.json"),
+      JSON.stringify({
+        ui: { port: 4343 },
+        forge: {
+          brand: "LocalCare",
+        },
+      }),
+      "utf8",
+    );
+
+    // Discovery from nested subdirectory finds repo root super.json + super.local.json
+    const loaded = await loadProjectConfig(subDir);
+    assert.equal(loaded.sources.length, 2);
+    assert.equal(loaded.config.ui?.port, 4343);
+    assert.equal(loaded.config.forge?.sector, "healthcare");
+    assert.equal(loaded.config.forge?.brand, "LocalCare");
+    assert.equal(loaded.config.forge?.query, "clinic scheduler");
+    assert.equal(resolveUiPort(undefined, loaded.config), 4343);
+    assert.equal(resolveUiPort(5000, loaded.config), 5000);
+    assert.equal(resolveUiPort(undefined, {}), DEFAULT_UI_PORT);
+
+    // Running `super forge --json` applies super.json + super.local.json defaults
+    const defaultForge = createTestIo(repoDir);
+    const defaultForgeCode = await runCli(["forge", "--json"], defaultForge.io);
+    assert.equal(defaultForgeCode, 0);
+    const defaultForgePayload = JSON.parse(defaultForge.out.join("\n")) as {
+      ok: boolean;
+      data: {
+        sector: { id: string };
+        brandName: string;
+        stages: {
+          discoverAndFork: { searchCommand: string };
+          containerize: { outputDir: string };
+        };
+      };
+    };
+    assert.equal(defaultForgePayload.ok, true);
+    assert.equal(defaultForgePayload.data.sector.id, "healthcare");
+    assert.equal(defaultForgePayload.data.brandName, "LocalCare");
+    assert.ok(defaultForgePayload.data.stages.discoverAndFork.searchCommand.includes("clinic scheduler"));
+    assert.equal(defaultForgePayload.data.stages.containerize.outputDir, join(repoDir, "forged-default"));
+
+    // Explicit CLI flags override super.local.json and super.json
+    const overrideForge = createTestIo(repoDir);
+    const overrideForgeCode = await runCli(
+      ["forge", "--sector", "coaching", "--brand", "FlagAcademy", "--out", "flag-out", "--json"],
+      overrideForge.io,
+    );
+    assert.equal(overrideForgeCode, 0);
+    const overridePayload = JSON.parse(overrideForge.out.join("\n")) as {
+      ok: boolean;
+      data: {
+        sector: { id: string };
+        brandName: string;
+        stages: { containerize: { outputDir: string } };
+      };
+    };
+    assert.equal(overridePayload.ok, true);
+    assert.equal(overridePayload.data.sector.id, "coaching");
+    assert.equal(overridePayload.data.brandName, "FlagAcademy");
+    assert.equal(overridePayload.data.stages.containerize.outputDir, join(repoDir, "flag-out"));
+
+    // Mesh config strict: true in super.local.json fails standalone checkout
+    await writeFile(
+      join(repoDir, "super.local.json"),
+      JSON.stringify({ mesh: { strict: true } }),
+      "utf8",
+    );
+    const strictMesh = createTestIo(repoDir);
+    const strictMeshCode = await runCli(["mesh", "--json"], strictMesh.io);
+    assert.equal(strictMeshCode, 1);
+    const strictMeshPayload = JSON.parse(strictMesh.out.join("\n")) as {
+      ok: boolean;
+      data: { strict: boolean };
+    };
+    assert.equal(strictMeshPayload.ok, false);
+    assert.equal(strictMeshPayload.data.strict, true);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("config loader rejects malformed JSON and invalid config values with errors naming the file path", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-bad-config-"));
+  try {
+    const configPath = join(tempDir, "super.json");
+
+    // 1. Malformed JSON
+    await writeFile(configPath, "{ broken json", "utf8");
+    await assert.rejects(
+      () => loadProjectConfig(tempDir),
+      (err: Error) => err.message.includes(configPath) && /Invalid JSON/.test(err.message),
+    );
+
+    // 2. Out-of-range TCP port fails cleanly on `super ui`
+    await writeFile(configPath, JSON.stringify({ ui: { port: 70000 } }), "utf8");
+    const uiRun = createTestIo(tempDir);
+    const uiCode = await runCli(["ui"], uiRun.io);
+    assert.equal(uiCode, 1);
+    assert.ok(uiRun.err.some((line) => line.includes(configPath) && line.includes("ui.port")));
+
+    // 3. Unknown forge sector fails cleanly on `super forge`
+    await writeFile(configPath, JSON.stringify({ forge: { sector: "unknown-sector" } }), "utf8");
+    const forgeRun = createTestIo(tempDir);
+    const forgeCode = await runCli(["forge", "--json"], forgeRun.io);
+    assert.equal(forgeCode, 1);
+    const forgeErr = JSON.parse(forgeRun.out.join("\n")) as { ok: boolean; error: string };
+    assert.equal(forgeErr.ok, false);
+    assert.ok(forgeErr.error.includes(configPath));
+    assert.match(forgeErr.error, /forge\.sector/);
+
+    // 4. Unknown top-level key
+    await writeFile(configPath, JSON.stringify({ unknownKey: true }), "utf8");
+    await assert.rejects(
+      () => loadProjectConfig(tempDir),
+      (err: Error) => err.message.includes(configPath) && err.message.includes("unknownKey"),
+    );
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 });

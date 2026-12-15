@@ -164,6 +164,55 @@ export interface VerifyReport {
   mesh: MeshReport;
 }
 
+export type InitActionStatus = "created" | "overwritten" | "skipped" | "planned";
+
+export interface InitEntryResult {
+  path: string;
+  kind: "file" | "directory";
+  status: InitActionStatus;
+  reason?: string;
+}
+
+export interface InitReport {
+  targetDir: string;
+  dryRun: boolean;
+  force: boolean;
+  created: string[];
+  overwritten: string[];
+  skipped: string[];
+  planned: string[];
+  entries: InitEntryResult[];
+}
+
+export interface SuperUiConfig {
+  port?: number;
+}
+
+export interface SuperForgeConfig {
+  sector?: string;
+  query?: string;
+  brand?: string;
+  out?: string;
+  execute?: boolean;
+}
+
+export interface SuperMeshConfig {
+  strict?: boolean;
+  probe?: boolean;
+  orgRoot?: string;
+}
+
+export interface SuperConfig {
+  ui?: SuperUiConfig;
+  forge?: SuperForgeConfig;
+  mesh?: SuperMeshConfig;
+}
+
+export interface LoadedSuperConfig {
+  config: SuperConfig;
+  sources: string[];
+}
+
 export interface RuntimeBackend {
   readonly id: RuntimeBackendId;
   getInfo(cwd: string): RuntimeInfo;
