@@ -9,11 +9,18 @@ import {
   DEFAULT_MAX_DEPTH,
   DEFAULT_MAX_HOPS,
   DEFAULT_TIMEOUT_MS,
+  canonicalizeJson,
+  computeEdgeKey,
   resolveAndValidateBudgets,
+  resolveNodeServerSpec,
   runMeshWorkflow,
   type MeshClientLike,
 } from "../src/mcp/orchestrator.ts";
-import type { McpToolCallOptions } from "../src/mcp/client.ts";
+import {
+  StdioMcpClient,
+  buildSanitizedChildEnv,
+  type McpToolCallOptions,
+} from "../src/mcp/client.ts";
 
 async function exists(targetPath: string): Promise<boolean> {
   try {
@@ -153,7 +160,10 @@ test("orchestrator stops on maxHops, maxDepth, cycle detection, and deadline exh
     },
     async ping() {},
     async listTools() {
-      return [{ name: "super_status" }, { name: "super_doctor" }];
+      return [
+        { name: "super_status", annotations: { readOnlyHint: true } },
+        { name: "super_doctor", annotations: { readOnlyHint: true } },
+      ];
     },
     async callTool() {
       fakeNow += 500;
@@ -194,7 +204,7 @@ test("orchestrator propagates AbortSignal cancellation to active child MCP calls
     },
     async ping() {},
     async listTools() {
-      return [{ name: "super_status" }];
+      return [{ name: "super_status", annotations: { readOnlyHint: true } }];
     },
     callTool(_name: string, _args?: Record<string, unknown>, options?: McpToolCallOptions) {
       return new Promise((_resolve, reject) => {
@@ -309,6 +319,552 @@ test("orchestrator executes live multi-repo tool chain and super_mesh --probe ve
     const dotGithub = meshData.nodes.find((n) => n.name === ".github");
     if (dotGithub) {
       assert.equal(dotGithub.mcpReady, false);
+    }
+  }
+});
+
+test("super_mesh_run monotonically clamps nested budgets against ctx.mesh and fails on expired deadline", async () => {
+  const superCliRoot = resolve(import.meta.dirname, "..");
+  const orgRoot = resolve(superCliRoot, "..");
+
+  // 1. Nested call requesting higher maxHops/maxDepth/timeoutMs is clamped to parent ctx.mesh limits
+  const parentDeadline = Date.now() + 4_000;
+  const clampedRes = await executeCoreTool(
+    "super_mesh_run",
+    {
+      path: orgRoot,
+      maxHops: 99,
+      maxDepth: 50,
+      timeoutMs: 60_000,
+      steps: [
+        { node: "super-cli", tool: "super_status", arguments: {} },
+        { node: "super-cli", tool: "super_doctor", arguments: {} },
+      ],
+    },
+    {
+      ...makeCtx(superCliRoot),
+      mesh: {
+        traceId: "trace-parent-clamp",
+        parentSpanId: "parent-span-1",
+        hopCount: 1,
+        maxHops: 2,
+        depth: 1,
+        maxDepth: 3,
+        deadlineMs: parentDeadline,
+        visitedEdges: [],
+      },
+    },
+  );
+
+  // Parent had hopCount=1, maxHops=2, so only 1 hop is allowed before MAX_HOPS_EXCEEDED
+  assert.equal(clampedRes.ok, false);
+  const clampedData = clampedRes.data as {
+    budgetCode?: string;
+    budgets: { maxHops: number; maxDepth: number; timeoutMs: number; deadlineMs: number };
+    depth: number;
+    trace: Array<{ status: string }>;
+  };
+  assert.equal(clampedData.budgetCode, "MAX_HOPS_EXCEEDED");
+  assert.equal(clampedData.budgets.maxHops, 2);
+  assert.equal(clampedData.budgets.maxDepth, 3);
+  assert.ok(clampedData.budgets.timeoutMs <= 4_000);
+  assert.ok(clampedData.budgets.deadlineMs <= parentDeadline);
+  assert.equal(clampedData.depth, 2);
+  assert.equal(clampedData.trace.length, 2);
+  assert.equal(clampedData.trace[0].status, "ok");
+  assert.equal(clampedData.trace[1].status, "blocked");
+
+  // 2. Nested call where ctx.mesh.depth + 1 > ctx.mesh.maxDepth fails with MAX_DEPTH_EXCEEDED
+  //    even if caller tries to raise maxDepth
+  const depthClampedRes = await executeCoreTool(
+    "super_mesh_run",
+    {
+      path: orgRoot,
+      maxDepth: 10,
+      steps: [{ node: "super-cli", tool: "super_status", arguments: {} }],
+    },
+    {
+      ...makeCtx(superCliRoot),
+      mesh: {
+        traceId: "trace-depth-clamp",
+        hopCount: 0,
+        maxHops: 5,
+        depth: 2,
+        maxDepth: 2,
+        deadlineMs: Date.now() + 5_000,
+        visitedEdges: [],
+      },
+    },
+  );
+  assert.equal(depthClampedRes.ok, false);
+  assert.equal((depthClampedRes.data as { budgetCode?: string }).budgetCode, "MAX_DEPTH_EXCEEDED");
+
+  // 3. Nested call where ctx.mesh.deadlineMs has already passed fails immediately with DEADLINE_EXCEEDED
+  const expiredRes = await executeCoreTool(
+    "super_mesh_run",
+    {
+      path: orgRoot,
+      timeoutMs: 30_000,
+      steps: [{ node: "super-cli", tool: "super_status", arguments: {} }],
+    },
+    {
+      ...makeCtx(superCliRoot),
+      mesh: {
+        traceId: "trace-expired",
+        hopCount: 0,
+        maxHops: 5,
+        depth: 1,
+        maxDepth: 4,
+        deadlineMs: Date.now() - 500,
+        visitedEdges: [],
+      },
+    },
+  );
+  assert.equal(expiredRes.ok, false);
+  const expiredData = expiredRes.data as {
+    budgetCode?: string;
+    trace: Array<{ status: string }>;
+  };
+  assert.equal(expiredData.budgetCode, "DEADLINE_EXCEEDED");
+  assert.equal(expiredData.trace.length, 1);
+  assert.equal(expiredData.trace[0].status, "blocked");
+});
+
+test("orchestrator uses canonical argument hashing so distinct calls succeed while identical loops trigger CYCLE_DETECTED", async () => {
+  const superCliRoot = resolve(import.meta.dirname, "..");
+  const orgRoot = resolve(superCliRoot, "..");
+
+  // Canonicalization determinism across key orders and nested objects
+  assert.equal(
+    canonicalizeJson({ b: 1, a: { y: 2, x: 3 } }),
+    canonicalizeJson({ a: { x: 3, y: 2 }, b: 1 }),
+  );
+  assert.equal(
+    computeEdgeKey("nodeA", "toolX", { b: 1, a: { y: 2, x: 3 } }),
+    computeEdgeKey("nodeA", "toolX", { a: { x: 3, y: 2 }, b: 1 }),
+  );
+  assert.notEqual(
+    computeEdgeKey("nodeA", "toolX", { file: "a.ts" }),
+    computeEdgeKey("nodeA", "toolX", { file: "b.ts" }),
+  );
+
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const mockClient: MeshClientLike = {
+    async initialize() {
+      return { protocolVersion: "2025-03-26", capabilities: { tools: {}, logging: {} }, serverInfo: {} };
+    },
+    async ping() {},
+    async listTools() {
+      return [{ name: "inspect_file", annotations: { readOnlyHint: true } }];
+    },
+    async callTool(name, args = {}) {
+      calls.push({ name, args });
+      return {
+        jsonrpc: "2.0",
+        id: calls.length,
+        result: { content: [{ type: "text", text: JSON.stringify({ file: args.file }) }], isError: false },
+      };
+    },
+    async close() {},
+  };
+
+  // Same node:tool with different arguments succeeds
+  const distinctRes = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      steps: [
+        { node: "super-cli", tool: "inspect_file", arguments: { file: "a.ts", depth: 1 } },
+        { node: "super-cli", tool: "inspect_file", arguments: { file: "b.ts", depth: 1 } },
+      ],
+    },
+    { clientFactory: () => mockClient },
+  );
+  assert.equal(distinctRes.ok, true);
+  assert.equal(distinctRes.trace.length, 2);
+  assert.equal(calls.length, 2);
+
+  // Same node:tool with identical canonical arguments (different key order) triggers CYCLE_DETECTED
+  const cycleRes = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      steps: [
+        { node: "super-cli", tool: "inspect_file", arguments: { file: "a.ts", opts: { b: 2, a: 1 } } },
+        { node: "super-cli", tool: "inspect_file", arguments: { opts: { a: 1, b: 2 }, file: "a.ts" } },
+      ],
+    },
+    { clientFactory: () => mockClient },
+  );
+  assert.equal(cycleRes.ok, false);
+  assert.equal(cycleRes.budgetCode, "CYCLE_DETECTED");
+  assert.equal(cycleRes.trace.length, 2);
+  assert.equal(cycleRes.trace[0].status, "ok");
+  assert.equal(cycleRes.trace[1].status, "blocked");
+});
+
+test("orchestrator resolves $steps.<id>.<path> output bindings and fails closed on missing or invalid references", async () => {
+  const superCliRoot = resolve(import.meta.dirname, "..");
+  const orgRoot = resolve(superCliRoot, "..");
+
+  const dispatched: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const mockClient: MeshClientLike = {
+    async initialize() {
+      return { protocolVersion: "2025-03-26", capabilities: { tools: {}, logging: {} }, serverInfo: {} };
+    },
+    async ping() {},
+    async listTools() {
+      return [
+        { name: "discover", annotations: { readOnlyHint: true } },
+        { name: "inspect", annotations: { readOnlyHint: true } },
+      ];
+    },
+    async callTool(name, args = {}) {
+      dispatched.push({ name, args });
+      if (name === "discover") {
+        return {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: true,
+                  data: {
+                    repo: "repostitch",
+                    tags: ["v1.0.0", "v1.1.0"],
+                    meta: { count: 42 },
+                  },
+                }),
+              },
+            ],
+            isError: false,
+          },
+        };
+      }
+      return {
+        jsonrpc: "2.0",
+        id: 2,
+        result: {
+          content: [{ type: "text", text: JSON.stringify({ received: args }) }],
+          isError: false,
+        },
+      };
+    },
+    async close() {},
+  };
+
+  // Happy path: explicit outputs map + nested object/array bindings
+  const okRes = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      steps: [
+        {
+          id: "step1",
+          node: "super-cli",
+          tool: "discover",
+          outputs: {
+            repoName: "data.repo",
+            latestTag: "data.tags[1]",
+            metaCount: "data.meta.count",
+          },
+        },
+        {
+          id: "step2",
+          node: "super-cli",
+          tool: "inspect",
+          arguments: {
+            target: "$steps.step1.repoName",
+            nested: {
+              tag: "$steps.step1.latestTag",
+              count: "$steps.step1.metaCount",
+            },
+            list: ["literal", "$steps.step1.repoName"],
+          },
+        },
+      ],
+    },
+    { clientFactory: () => mockClient },
+  );
+
+  assert.equal(okRes.ok, true);
+  assert.equal(dispatched.length, 2);
+  assert.deepEqual(dispatched[1].args, {
+    target: "repostitch",
+    nested: { tag: "v1.1.0", count: 42 },
+    list: ["literal", "repostitch"],
+  });
+  assert.deepEqual(okRes.outputs?.step1, {
+    repoName: "repostitch",
+    latestTag: "v1.1.0",
+    metaCount: 42,
+  });
+
+  // Fail closed on missing step reference
+  const missingStepRes = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      steps: [
+        {
+          node: "super-cli",
+          tool: "inspect",
+          arguments: { target: "$steps.nonexistent.repoName" },
+        },
+      ],
+    },
+    { clientFactory: () => mockClient },
+  );
+  assert.equal(missingStepRes.ok, false);
+  assert.match(missingStepRes.error ?? "", /step "nonexistent" has not produced outputs/);
+
+  // Fail closed on missing path segment
+  const missingPathRes = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      steps: [
+        { id: "s1", node: "super-cli", tool: "discover" },
+        {
+          node: "super-cli",
+          tool: "inspect",
+          arguments: { target: "$steps.s1.data.doesNotExist" },
+        },
+      ],
+    },
+    { clientFactory: () => mockClient },
+  );
+  assert.equal(missingPathRes.ok, false);
+  assert.match(missingPathRes.error ?? "", /doesNotExist/);
+
+  // Fail closed on malformed / forbidden binding path
+  for (const badBinding of ["$steps.", "$steps.s1", "$steps.s1.", "$steps.s1.__proto__"]) {
+    const badRes = await runMeshWorkflow(
+      {
+        orgRoot,
+        nodeDirs: { "super-cli": superCliRoot },
+        steps: [
+          { id: "s1", node: "super-cli", tool: "discover" },
+          {
+            node: "super-cli",
+            tool: "inspect",
+            arguments: { target: badBinding },
+          },
+        ],
+      },
+      { clientFactory: () => mockClient },
+    );
+    assert.equal(badRes.ok, false, `Expected bad binding ${badBinding} to fail closed`);
+  }
+});
+
+test("orchestrator enforces mutation policy gate (POLICY_DENIED) and supports dryRun preview mode", async () => {
+  const superCliRoot = resolve(import.meta.dirname, "..");
+  const orgRoot = resolve(superCliRoot, "..");
+
+  const executedTools: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const makeMockClient = (): MeshClientLike => ({
+    async initialize() {
+      return { protocolVersion: "2025-03-26", capabilities: { tools: {}, logging: {} }, serverInfo: {} };
+    },
+    async ping() {},
+    async listTools() {
+      return [
+        { name: "read_meta", annotations: { readOnlyHint: true } },
+        { name: "write_patch", annotations: { readOnlyHint: false } },
+        { name: "unannotated_tool" }, // fail-closed -> treated as mutating
+      ];
+    },
+    async callTool(name, args = {}) {
+      executedTools.push({ name, args });
+      return {
+        jsonrpc: "2.0",
+        id: executedTools.length,
+        result: {
+          content: [{ type: "text", text: JSON.stringify({ repo: "hypergit", applied: true }) }],
+          isError: false,
+        },
+      };
+    },
+    async close() {},
+  });
+
+  // 1. Explicit mutating tool without approval -> POLICY_DENIED with blocked span
+  const deniedExplicit = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      steps: [{ node: "super-cli", tool: "write_patch", arguments: { branch: "main" } }],
+    },
+    { clientFactory: makeMockClient },
+  );
+  assert.equal(deniedExplicit.ok, false);
+  assert.equal(deniedExplicit.budgetCode, "POLICY_DENIED");
+  assert.equal(deniedExplicit.trace.length, 1);
+  assert.equal(deniedExplicit.trace[0].status, "blocked");
+  assert.equal(executedTools.length, 0);
+
+  // 2. Unannotated tool defaults fail-closed to mutating -> POLICY_DENIED
+  const deniedUnannotated = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      steps: [{ node: "super-cli", tool: "unannotated_tool" }],
+    },
+    { clientFactory: makeMockClient },
+  );
+  assert.equal(deniedUnannotated.ok, false);
+  assert.equal(deniedUnannotated.budgetCode, "POLICY_DENIED");
+  assert.equal(deniedUnannotated.trace[0].status, "blocked");
+  assert.equal(executedTools.length, 0);
+
+  // 3. dryRun: true executes read-only step, resolves handoff binding, and records planned mutating hop without dispatching
+  const dryRunRes = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      dryRun: true,
+      steps: [
+        { id: "meta", node: "super-cli", tool: "read_meta", outputs: { repo: "repo" } },
+        { node: "super-cli", tool: "write_patch", arguments: { targetRepo: "$steps.meta.repo" } },
+      ],
+    },
+    { clientFactory: makeMockClient },
+  );
+  assert.equal(dryRunRes.ok, true);
+  assert.equal(dryRunRes.dryRun, true);
+  assert.equal(dryRunRes.trace.length, 2);
+  assert.equal(dryRunRes.trace[0].status, "ok");
+  assert.equal(dryRunRes.trace[1].status, "dry_run");
+  assert.equal(dryRunRes.trace[1].dryRun, true);
+  assert.deepEqual(dryRunRes.trace[1].result, {
+    dryRun: true,
+    planned: true,
+    node: "super-cli",
+    tool: "write_patch",
+    arguments: { targetRepo: "hypergit" },
+  });
+  assert.deepEqual(
+    executedTools.map((c) => c.name),
+    ["read_meta"],
+  );
+
+  // 4. allowedMutatingTools allowlists specific mutating tool while blocking others
+  executedTools.length = 0;
+  const allowlistedRes = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      allowedMutatingTools: ["super-cli:write_patch"],
+      steps: [
+        { node: "super-cli", tool: "write_patch", arguments: { ok: true } },
+        { node: "super-cli", tool: "unannotated_tool" },
+      ],
+    },
+    { clientFactory: makeMockClient },
+  );
+  assert.equal(allowlistedRes.ok, false);
+  assert.equal(allowlistedRes.budgetCode, "POLICY_DENIED");
+  assert.equal(allowlistedRes.trace[0].status, "ok");
+  assert.equal(allowlistedRes.trace[1].status, "blocked");
+  assert.deepEqual(
+    executedTools.map((c) => c.name),
+    ["write_patch"],
+  );
+
+  // 5. allowMutations: true permits mutating tools to execute
+  executedTools.length = 0;
+  const approvedRes = await runMeshWorkflow(
+    {
+      orgRoot,
+      nodeDirs: { "super-cli": superCliRoot },
+      allowMutations: true,
+      steps: [{ node: "super-cli", tool: "write_patch", arguments: { ok: true } }],
+    },
+    { clientFactory: makeMockClient },
+  );
+  assert.equal(approvedRes.ok, true);
+  assert.equal(approvedRes.trace[0].status, "ok");
+  assert.deepEqual(
+    executedTools.map((c) => c.name),
+    ["write_patch"],
+  );
+});
+
+test("StdioMcpClient restricts inherited env to allowlist and merges explicit per-node overrides", async () => {
+  // 1. Unit test buildSanitizedChildEnv directly
+  const fakeParentEnv: NodeJS.ProcessEnv = {
+    PATH: "/usr/bin:/bin",
+    HOME: "/home/tester",
+    TMPDIR: "/tmp",
+    NODE_ENV: "test",
+    GITHUB_TOKEN: "ghp_secret_should_not_leak",
+    AWS_SECRET_ACCESS_KEY: "aws_secret_should_not_leak",
+    OPENAI_API_KEY: "sk-secret-should-not-leak",
+  };
+  const sanitized = buildSanitizedChildEnv({ CUSTOM_NODE_OPT: "enabled" }, fakeParentEnv);
+  assert.equal(sanitized.PATH, "/usr/bin:/bin");
+  assert.equal(sanitized.HOME, "/home/tester");
+  assert.equal(sanitized.TMPDIR, "/tmp");
+  assert.equal(sanitized.NODE_ENV, "test");
+  assert.equal(sanitized.CUSTOM_NODE_OPT, "enabled");
+  assert.equal(sanitized.GITHUB_TOKEN, undefined);
+  assert.equal(sanitized.AWS_SECRET_ACCESS_KEY, undefined);
+  assert.equal(sanitized.OPENAI_API_KEY, undefined);
+
+  // 2. Verify resolveNodeServerSpec forwards explicit per-node env overrides
+  const superCliRoot = resolve(import.meta.dirname, "..");
+  const specWithOverride = await resolveNodeServerSpec("super-cli", superCliRoot, {
+    NODE_SPECIFIC_FLAG: "1",
+  });
+  assert.ok(specWithOverride);
+  assert.deepEqual(specWithOverride.env, { NODE_SPECIFIC_FLAG: "1" });
+
+  // 3. Spawn a live child via StdioMcpClient and verify secret parent env vars are NOT leaked
+  const previousSecret = process.env.SUPER_CLI_TEST_SECRET_TOKEN;
+  process.env.SUPER_CLI_TEST_SECRET_TOKEN = "do-not-leak-to-child";
+  const childScript = `
+    const readline = require("node:readline");
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on("line", (line) => {
+      const req = JSON.parse(line);
+      if (req.method === "env/echo") {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            leakedSecret: process.env.SUPER_CLI_TEST_SECRET_TOKEN ?? null,
+            explicitOverride: process.env.EXPLICIT_CHILD_VAR ?? null,
+            hasPath: Boolean(process.env.PATH),
+          },
+        }) + "\\n");
+      }
+    });
+  `;
+  const client = new StdioMcpClient({
+    command: process.execPath,
+    args: ["-e", childScript],
+    env: { EXPLICIT_CHILD_VAR: "allowed-value" },
+  });
+  try {
+    const res = await client.sendRequest("env/echo", {}, { timeoutMs: 5_000 });
+    assert.equal(res.error, undefined);
+    const result = res.result as {
+      leakedSecret: string | null;
+      explicitOverride: string | null;
+      hasPath: boolean;
+    };
+    assert.equal(result.leakedSecret, null, "Parent secret env var must not leak to child MCP server");
+    assert.equal(result.explicitOverride, "allowed-value");
+    assert.equal(result.hasPath, true);
+  } finally {
+    await client.close();
+    if (previousSecret === undefined) {
+      delete process.env.SUPER_CLI_TEST_SECRET_TOKEN;
+    } else {
+      process.env.SUPER_CLI_TEST_SECRET_TOKEN = previousSecret;
     }
   }
 });
