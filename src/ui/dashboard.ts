@@ -348,7 +348,7 @@ ${SYNCED_TOKENS_CSS}
       background: var(--bg-elevated);
       border: 1px solid var(--border);
       font-family: var(--font-mono);
-      font-size: 11px;
+      font-size: var(--shs-typography-font-size-xs);
       color: var(--text-secondary);
       white-space: nowrap;
     }
@@ -465,7 +465,7 @@ ${SYNCED_TOKENS_CSS}
       background: var(--bg-elevated);
       border: 1px solid var(--border);
       color: var(--text-secondary);
-      font-size: 11.5px;
+      font-size: var(--shs-typography-font-size-xs);
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -536,7 +536,7 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .metric-label {
-      font-size: 11px;
+      font-size: var(--shs-typography-font-size-xs);
       color: var(--text-secondary);
       margin-bottom: 2px;
     }
@@ -646,7 +646,7 @@ ${SYNCED_TOKENS_CSS}
       padding: 3px 8px;
       border-radius: 4px;
       font-family: var(--font-mono);
-      font-size: 11.5px;
+      font-size: var(--shs-typography-font-size-xs);
       color: var(--text-secondary);
       white-space: nowrap;
     }
@@ -716,7 +716,7 @@ ${SYNCED_TOKENS_CSS}
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font-size: 11px;
+      font-size: var(--shs-typography-font-size-xs);
       color: var(--text-secondary);
       letter-spacing: 0.03em;
     }
@@ -779,7 +779,7 @@ ${SYNCED_TOKENS_CSS}
 
     .form-type-tag {
       font-family: var(--font-mono);
-      font-size: 10px;
+      font-size: var(--shs-typography-font-size-xs);
       color: var(--text-muted);
       background: var(--bg-elevated);
       border: 1px solid var(--border);
@@ -805,7 +805,7 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .form-desc {
-      font-size: 11px;
+      font-size: var(--shs-typography-font-size-xs);
       color: var(--text-secondary);
       line-height: 1.4;
     }
@@ -908,7 +908,7 @@ ${SYNCED_TOKENS_CSS}
 
     .error-panel-body {
       font-family: var(--font-mono);
-      font-size: 11.5px;
+      font-size: var(--shs-typography-font-size-xs);
       color: var(--text);
       white-space: pre-wrap;
       word-break: break-word;
@@ -1054,7 +1054,7 @@ ${SYNCED_TOKENS_CSS}
         <div id="scan-banner" class="scan-banner">
           <div>
             <div id="scan-status-title" style="font-weight: 600; font-size: 13px;">Ready</div>
-            <div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">Run scan to inspect directory</div>
+            <div id="scan-status-sub" style="font-size: var(--shs-typography-font-size-xs); color: var(--text-secondary);">Run scan to inspect directory</div>
           </div>
           <span id="scan-pill" class="pill pill-emerald">CLEAN</span>
         </div>
@@ -1143,7 +1143,7 @@ ${SYNCED_TOKENS_CSS}
 
         <div id="inspector-resources-view" class="inspector-body hidden">
           <div class="inspector-subbar">
-            <span class="mono" style="font-size: 11.5px; color: var(--text-secondary);">resources/list → resources/read</span>
+            <span class="mono" style="font-size: var(--shs-typography-font-size-xs); color: var(--text-secondary);">resources/list → resources/read</span>
             <button id="refresh-resources-btn" type="button" class="btn-secondary">Refresh Resources</button>
           </div>
 
