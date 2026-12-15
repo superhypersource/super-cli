@@ -13,6 +13,11 @@ const SYNCED_TOKENS_CSS = readFileSync(
   "utf8"
 );
 
+const SYNCED_A11Y_CSS = readFileSync(
+  new URL("../../design/a11y.css", import.meta.url),
+  "utf8"
+);
+
 function escapeHtml(input: string): string {
   return input
     .replaceAll("&", "&amp;")
@@ -259,6 +264,7 @@ export function renderMissionControlHtml(
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
 ${SYNCED_TOKENS_CSS}
+${SYNCED_A11Y_CSS}
 
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -413,12 +419,17 @@ ${SYNCED_TOKENS_CSS}
       border: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       transition: border-color 0.15s ease;
     }
 
     .workspace-input:focus {
       border-color: var(--emerald);
+    }
+
+    .workspace-input:focus-visible {
+      border-color: var(--emerald);
+      outline: var(--shs-focus-ring-width, 2px) solid var(--shs-color-accent-focus, var(--emerald));
+      outline-offset: var(--shs-focus-ring-offset, 2px);
     }
 
     .workspace-icon {
@@ -796,12 +807,17 @@ ${SYNCED_TOKENS_CSS}
       border: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       transition: border-color 0.15s ease;
     }
 
     .form-input:focus {
       border-color: var(--emerald);
+    }
+
+    .form-input:focus-visible {
+      border-color: var(--emerald);
+      outline: var(--shs-focus-ring-width, 2px) solid var(--shs-color-accent-focus, var(--emerald));
+      outline-offset: var(--shs-focus-ring-offset, 2px);
     }
 
     .form-desc {
@@ -862,11 +878,16 @@ ${SYNCED_TOKENS_CSS}
       font-family: var(--font-mono);
       font-size: 12px;
       line-height: 1.5;
-      outline: none;
     }
 
     .mcp-editor:focus {
       border-color: var(--emerald);
+    }
+
+    .mcp-editor:focus-visible {
+      border-color: var(--emerald);
+      outline: var(--shs-focus-ring-width, 2px) solid var(--shs-color-accent-focus, var(--emerald));
+      outline-offset: var(--shs-focus-ring-offset, 2px);
     }
 
     .mcp-select {
@@ -878,8 +899,17 @@ ${SYNCED_TOKENS_CSS}
       color: var(--cyan);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       max-width: 220px;
+    }
+
+    .mcp-select:focus {
+      border-color: var(--emerald);
+    }
+
+    .mcp-select:focus-visible {
+      border-color: var(--emerald);
+      outline: var(--shs-focus-ring-width, 2px) solid var(--shs-color-accent-focus, var(--emerald));
+      outline-offset: var(--shs-focus-ring-offset, 2px);
     }
 
     /* ToolCallErrorPanel-inspired explicit error banner */
