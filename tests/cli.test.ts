@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -425,4 +425,51 @@ test("runCli status default terminal output preserves single-line summary", asyn
   assert.equal(out.length, 1);
   assert.match(out[0], /^super-cli v/);
   assert.ok(!out[0].includes("\n"));
+});
+
+test("doctor and scan run without node_modules or @modelcontextprotocol/sdk", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-cli-no-deps-"));
+  try {
+    const repoRoot = resolve(import.meta.dirname, "..");
+    const isolatedCliDir = join(tempRoot, "super-cli");
+    await mkdir(isolatedCliDir, { recursive: true });
+    await cp(join(repoRoot, "src"), join(isolatedCliDir, "src"), { recursive: true });
+    await cp(join(repoRoot, "package.json"), join(isolatedCliDir, "package.json"));
+
+    const targetDir = join(tempRoot, "target-repo");
+    await mkdir(join(targetDir, "design"), { recursive: true });
+    await writeFile(join(targetDir, "AGENTS.md"), "# agents\n", "utf8");
+    await writeFile(join(targetDir, "LICENSE"), "MIT\n", "utf8");
+    await writeFile(join(targetDir, ".gitignore"), "node_modules/\n", "utf8");
+    await writeFile(join(targetDir, "README.md"), "# clean target\n", "utf8");
+
+    const cliEntry = join(isolatedCliDir, "src", "cli.ts");
+
+    const doctorRun = await execFileAsync(process.execPath, [
+      cliEntry,
+      "doctor",
+      "--path",
+      targetDir,
+      "--json",
+    ]);
+    assert.equal(doctorRun.stderr, "");
+    const doctorPayload = JSON.parse(doctorRun.stdout);
+    assert.equal(doctorPayload.ok, true);
+    assert.equal(doctorPayload.data.healthy, true);
+
+    const scanRun = await execFileAsync(process.execPath, [
+      cliEntry,
+      "scan",
+      "--path",
+      targetDir,
+      "--json",
+    ]);
+    assert.equal(scanRun.stderr, "");
+    const scanPayload = JSON.parse(scanRun.stdout);
+    assert.equal(scanPayload.ok, true);
+    assert.equal(scanPayload.data.passed, true);
+    assert.deepEqual(scanPayload.data.findings, []);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });
