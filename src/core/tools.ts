@@ -416,6 +416,14 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           type: "string",
           description: "Optional correlation trace ID to propagate across hops.",
         },
+        hypergitWriteMode: {
+          type: "boolean",
+          description: "When true, launch hypergit without --demo so write tools can operate on a real repository.",
+        },
+        hypergitRepoPath: {
+          type: "string",
+          description: "Optional local repository path passed to hypergit --repo when write mode is enabled.",
+        },
       },
       required: ["steps"],
       additionalProperties: false,
@@ -457,12 +465,44 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         });
       }
 
-      const explicitRoot =
-        typeof args.path === "string" && args.path.trim()
-          ? resolve(ctx.cwd, args.path.trim())
-          : (await hasKnownOrgRepoChildren(ctx.cwd))
+      const allowedBase = ctx.allowedBaseDir ? resolve(ctx.allowedBaseDir) : undefined;
+      const hasExplicitPath = typeof args.path === "string" && args.path.trim().length > 0;
+      const hasHypergitRepoPath =
+        typeof args.hypergitRepoPath === "string" && args.hypergitRepoPath.trim().length > 0;
+
+      let explicitRoot: string;
+      let validatedHypergitRepoPath: string | undefined;
+      try {
+        if (hasExplicitPath) {
+          explicitRoot = allowedBase
+            ? await assertPathWithinBase((args.path as string).trim(), ctx.cwd, allowedBase, "path")
+            : resolve(ctx.cwd, (args.path as string).trim());
+        } else {
+          const inferredRoot = (await hasKnownOrgRepoChildren(ctx.cwd))
             ? ctx.cwd
             : dirname(await resolveActiveRepoRoot(ctx.cwd));
+          explicitRoot = allowedBase
+            ? await assertPathWithinBase(inferredRoot, ctx.cwd, allowedBase, "path")
+            : inferredRoot;
+        }
+        if (hasHypergitRepoPath) {
+          validatedHypergitRepoPath = allowedBase
+            ? await assertPathWithinBase(
+                (args.hypergitRepoPath as string).trim(),
+                ctx.cwd,
+                allowedBase,
+                "hypergitRepoPath",
+              )
+            : resolve(ctx.cwd, (args.hypergitRepoPath as string).trim());
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Validation error: ${message}`,
+          data: { error: message },
+        };
+      }
 
       const result = await runMeshWorkflow(
         {
@@ -478,6 +518,9 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           initialDepth: ctx.mesh ? ctx.mesh.depth + 1 : 1,
           initialHopCount: ctx.mesh?.hopCount ?? 0,
           initialVisitedEdges: ctx.mesh?.visitedEdges ?? [],
+          hypergitWriteMode:
+            typeof args.hypergitWriteMode === "boolean" ? args.hypergitWriteMode : undefined,
+          hypergitRepoPath: validatedHypergitRepoPath,
         },
         {
           signal: ctx.signal,

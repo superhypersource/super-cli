@@ -39,6 +39,11 @@ export interface MeshClientLike {
   close(): Promise<void>;
 }
 
+export interface ResolveNodeServerOptions {
+  hypergitWriteMode?: boolean;
+  hypergitRepoPath?: string;
+}
+
 export interface MeshWorkflowRequest {
   orgRoot: string;
   steps: MeshOrchestrationStep[];
@@ -49,6 +54,8 @@ export interface MeshWorkflowRequest {
   initialHopCount?: number;
   initialVisitedEdges?: string[];
   nodeDirs?: Record<string, string>;
+  hypergitWriteMode?: boolean;
+  hypergitRepoPath?: string;
 }
 
 export interface MeshWorkflowHooks {
@@ -75,6 +82,7 @@ async function fileExists(targetPath: string): Promise<boolean> {
 export async function resolveNodeServerSpec(
   nodeName: string,
   nodeDir: string,
+  options: ResolveNodeServerOptions = {},
 ): Promise<McpServerSpawnSpec | null> {
   const dir = resolve(nodeDir);
 
@@ -91,7 +99,17 @@ export async function resolveNodeServerSpec(
     case "hypergit": {
       const distEntry = resolve(dir, "dist-cli", "mcp", "server.js");
       if (await fileExists(distEntry)) {
-        return { command: process.execPath, args: [distEntry, "--demo"], cwd: dir };
+        const writeMode =
+          options.hypergitWriteMode ??
+          (Boolean(options.hypergitRepoPath) || process.env.SUPER_HYPERGIT_WRITE_MODE === "1");
+        const args = [distEntry];
+        if (!writeMode) {
+          args.push("--demo");
+        }
+        if (options.hypergitRepoPath) {
+          args.push("--repo", resolve(options.hypergitRepoPath));
+        }
+        return { command: process.execPath, args, cwd: dir };
       }
       return null;
     }
@@ -295,7 +313,10 @@ export async function runMeshWorkflow(
     if (existing) return existing;
 
     const nodeDir = request.nodeDirs?.[nodeName] ?? resolve(request.orgRoot, nodeName);
-    const spec = await resolveNodeServerSpec(nodeName, nodeDir);
+    const spec = await resolveNodeServerSpec(nodeName, nodeDir, {
+      hypergitWriteMode: request.hypergitWriteMode,
+      hypergitRepoPath: request.hypergitRepoPath,
+    });
     if (!spec) {
       throw new Error(`Node "${nodeName}" has no runnable MCP server entrypoint in ${nodeDir}`);
     }

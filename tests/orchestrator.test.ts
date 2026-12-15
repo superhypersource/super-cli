@@ -10,6 +10,7 @@ import {
   DEFAULT_MAX_HOPS,
   DEFAULT_TIMEOUT_MS,
   resolveAndValidateBudgets,
+  resolveNodeServerSpec,
   runMeshWorkflow,
   type MeshClientLike,
 } from "../src/mcp/orchestrator.ts";
@@ -260,6 +261,13 @@ test("orchestrator executes live multi-repo tool chain and super_mesh --probe ve
       arguments: { demo: true },
     });
   }
+  if (hasRepostitch) {
+    steps.push({
+      node: "repostitch",
+      tool: "repostitch_status",
+      arguments: {},
+    });
+  }
 
   const runRes = await executeCoreTool(
     "super_mesh_run",
@@ -310,5 +318,58 @@ test("orchestrator executes live multi-repo tool chain and super_mesh --probe ve
     if (dotGithub) {
       assert.equal(dotGithub.mcpReady, false);
     }
+  }
+});
+
+test("resolveNodeServerSpec supports configurable write mode for hypergit", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "super-cli-hypergit-spec-"));
+  try {
+    const distDir = join(tempDir, "dist-cli", "mcp");
+    await mkdir(distDir, { recursive: true });
+    const serverJs = join(distDir, "server.js");
+    await writeFile(serverJs, "// built stub\n", "utf8");
+
+    const demoSpec = await resolveNodeServerSpec("hypergit", tempDir);
+    assert.ok(demoSpec);
+    assert.deepEqual(demoSpec.args, [serverJs, "--demo"]);
+
+    const writeSpec = await resolveNodeServerSpec("hypergit", tempDir, {
+      hypergitWriteMode: true,
+    });
+    assert.ok(writeSpec);
+    assert.deepEqual(writeSpec.args, [serverJs]);
+
+    const repoSpec = await resolveNodeServerSpec("hypergit", tempDir, {
+      hypergitWriteMode: true,
+      hypergitRepoPath: tempDir,
+    });
+    assert.ok(repoSpec);
+    assert.deepEqual(repoSpec.args, [serverJs, "--repo", resolve(tempDir)]);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("super_mesh_run enforces ctx.allowedBaseDir path containment", async () => {
+  const allowedBase = await mkdtemp(join(tmpdir(), "super-cli-mesh-base-"));
+  const outsideDir = await mkdtemp(join(tmpdir(), "super-cli-mesh-outside-"));
+  try {
+    const res = await executeCoreTool(
+      "super_mesh_run",
+      {
+        path: outsideDir,
+        steps: [{ node: "super-cli", tool: "super_status" }],
+      },
+      {
+        cwd: allowedBase,
+        allowedBaseDir: allowedBase,
+        backend: createRuntimeBackend(),
+      },
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.summary, /Validation error:/);
+  } finally {
+    await rm(allowedBase, { recursive: true, force: true });
+    await rm(outsideDir, { recursive: true, force: true });
   }
 });
