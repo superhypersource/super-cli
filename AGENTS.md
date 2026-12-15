@@ -30,3 +30,9 @@ node src/cli.ts --help
 node src/cli.ts doctor --json
 node ../hypergit/dist-cli/cli/hypergit.js secret-check --repo .
 ```
+
+### Unit Tests vs. Cross-Repo Integration Tests
+
+- **`npm test`** (`node --test tests/*.test.ts`): Hermetic unit and single-repo test suite. Must pass with zero failures and zero skipped tests in both isolated CI checkouts and multi-repo local workspaces without reading or spawning sibling repositories outside `super-cli`.
+- **`npm run test:integration`** (`node --test tests/integration/*.test.ts`): Opt-in cross-repo integration suite that runs live MCP 2025-03-26 conformance and multi-repo `super_mesh` / `super_mesh_run` checks against sibling checkouts (`devstack-box`, `hypergit`, `repostitch`). Set `SUPER_MESH_ORG_ROOT=/path/to/workspace` to target an explicit workspace root (defaults to `..` only when run through `npm run test:integration`); missing sibling repositories fail loudly instead of silently skipping.
+

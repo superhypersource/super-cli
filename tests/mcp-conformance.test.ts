@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -7,15 +6,6 @@ import { createRuntimeBackend } from "../src/core/runtime.ts";
 import { runMcpContractConformance } from "../src/mcp/conformance.ts";
 import { resolveNodeServerSpec } from "../src/mcp/orchestrator.ts";
 import { handleMcpMessage, startMcpStdioServer } from "../src/mcp/server.ts";
-
-async function exists(targetPath: string): Promise<boolean> {
-  try {
-    await access(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 test("super-cli MCP server declares logging capability, emits notifications/progress, and handles notifications/cancelled", async () => {
   const ctx = {
@@ -122,71 +112,22 @@ test("super-cli MCP server declares logging capability, emits notifications/prog
   assert.deepEqual(frames.find((f) => f.id === 56)?.result, {});
 });
 
-test("shared MCP 2025-03-26 conformance suite validates super-cli and all available sibling repos", async () => {
+test("shared MCP 2025-03-26 conformance suite validates super-cli", async () => {
   const superCliRoot = resolve(import.meta.dirname, "..");
-  const orgRoot = resolve(superCliRoot, "..");
+  const spec = await resolveNodeServerSpec("super-cli", superCliRoot);
+  assert.ok(spec, `Expected runnable MCP server spec for super-cli in ${superCliRoot}`);
 
-  const targets: Array<{
-    node: string;
-    dir: string;
-    required: boolean;
-    progressToolCall?: { name: string; arguments?: Record<string, unknown> };
-  }> = [
-    {
-      node: "super-cli",
-      dir: superCliRoot,
-      required: true,
-      progressToolCall: { name: "super_status", arguments: {} },
-    },
-    {
-      node: "devstack-box",
-      dir: resolve(orgRoot, "devstack-box"),
-      required: false,
-      progressToolCall: {
-        name: "devstack_plan_idea",
-        arguments: { idea: "Simple blog with Postgres" },
-      },
-    },
-    {
-      node: "hypergit",
-      dir: resolve(orgRoot, "hypergit"),
-      required: false,
-      progressToolCall: {
-        name: "hypergit_inspect_repo",
-        arguments: { demo: true },
-      },
-    },
-    {
-      node: "repostitch",
-      dir: resolve(orgRoot, "repostitch"),
-      required: false,
-    },
-  ];
+  const report = await runMcpContractConformance(spec, {
+    serverName: "super-cli",
+    progressToolCall: { name: "super_status", arguments: {} },
+  });
 
-  for (const target of targets) {
-    const present = await exists(target.dir);
-    if (!present && !target.required) {
-      continue;
-    }
-
-    const spec = await resolveNodeServerSpec(target.node, target.dir);
-    if (!spec && !target.required) {
-      continue;
-    }
-    assert.ok(spec, `Expected runnable MCP server spec for ${target.node} in ${target.dir}`);
-
-    const report = await runMcpContractConformance(spec, {
-      serverName: target.node,
-      progressToolCall: target.progressToolCall,
-    });
-
-    const failedChecks = report.checks.filter((c) => !c.ok);
-    assert.equal(
-      report.ok,
-      true,
-      `Conformance failed for ${target.node}: ${JSON.stringify(failedChecks, null, 2)}`,
-    );
-    assert.equal(report.protocolVersion, "2025-03-26");
-    assert.ok(report.tools.length > 0);
-  }
+  const failedChecks = report.checks.filter((c) => !c.ok);
+  assert.equal(
+    report.ok,
+    true,
+    `Conformance failed for super-cli: ${JSON.stringify(failedChecks, null, 2)}`,
+  );
+  assert.equal(report.protocolVersion, "2025-03-26");
+  assert.ok(report.tools.length > 0);
 });
