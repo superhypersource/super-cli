@@ -20,6 +20,7 @@ import type {
   JsonRpcId,
   JsonRpcResponse,
   McpLogEntry,
+  McpLogLevel,
   McpProgressUpdate,
   MeshEnvelope,
   ToolContext,
@@ -27,10 +28,37 @@ import type {
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 
+export const MCP_LOG_LEVEL_SEVERITY: Record<McpLogLevel, number> = {
+  debug: 0,
+  info: 1,
+  notice: 2,
+  warning: 3,
+  error: 4,
+  critical: 5,
+  alert: 6,
+  emergency: 7,
+};
+
+export interface McpLogLevelState {
+  level: McpLogLevel;
+}
+
+export function isMcpLogLevel(value: unknown): value is McpLogLevel {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(MCP_LOG_LEVEL_SEVERITY, value)
+  );
+}
+
+export function shouldEmitLog(entryLevel: McpLogLevel, minLevel: McpLogLevel): boolean {
+  return MCP_LOG_LEVEL_SEVERITY[entryLevel] >= MCP_LOG_LEVEL_SEVERITY[minLevel];
+}
+
 export interface McpHandleOptions {
   signal?: AbortSignal;
   sendNotification?: (frame: Record<string, unknown>) => void;
   onCancel?: (requestId: unknown, reason?: unknown) => void;
+  logLevelState?: McpLogLevelState;
 }
 
 export interface McpStdioServerOptions {
@@ -194,7 +222,19 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
     },
   );
 
-  server.setRequestHandler(SetLevelRequestSchema, async () => ({}));
+  const logLevelState: McpLogLevelState = options.logLevelState ?? { level: "debug" };
+
+  server.setRequestHandler(SetLevelRequestSchema, async (request) => {
+    const requestedLevel = request.params.level;
+    if (!isMcpLogLevel(requestedLevel)) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Unsupported log level: ${String(requestedLevel)}`,
+      );
+    }
+    logLevelState.level = requestedLevel;
+    return {};
+  });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: CORE_TOOLS.map((tool) => ({
@@ -271,6 +311,7 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
     };
 
     const emitLog = (entry: McpLogEntry): void => {
+      if (!shouldEmitLog(entry.level, logLevelState.level)) return;
       ctx.emitLog?.(entry);
       if (signal?.aborted) return;
       const params = {

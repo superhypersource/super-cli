@@ -183,8 +183,18 @@ export interface McpProgressUpdate {
   message?: string;
 }
 
+export type McpLogLevel =
+  | "debug"
+  | "info"
+  | "notice"
+  | "warning"
+  | "error"
+  | "critical"
+  | "alert"
+  | "emergency";
+
 export interface McpLogEntry {
-  level: "debug" | "info" | "notice" | "warning" | "error";
+  level: McpLogLevel;
   logger?: string;
   data: unknown;
 }
