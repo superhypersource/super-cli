@@ -530,7 +530,280 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
   assert.ok(demoHtml.includes('id="demo-mode-badge"'));
   assert.ok(demoHtml.includes("DEMO MODE"));
   assert.ok(demoHtml.includes("super://runtime"));
+  assert.ok(demoHtml.includes('id="inspector-tab-history"'));
+  assert.ok(demoHtml.includes('id="inspector-tab-logs"'));
+  assert.ok(demoHtml.includes('id="inspector-tab-protocol"'));
+  assert.ok(demoHtml.includes('id="log-level-select"'));
+  assert.ok(demoHtml.includes("logging/setLevel"));
   for (const tool of CORE_TOOLS) {
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
+  }
+});
+
+function parseSseFrames(rawSse: string): Array<Record<string, unknown>> {
+  return rawSse
+    .split(/\r?\n\r?\n/)
+    .map((block) =>
+      block
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => {
+          const rest = line.slice(5);
+          return rest.startsWith(" ") ? rest.slice(1) : rest;
+        })
+        .join("\n")
+        .trim(),
+    )
+    .filter(Boolean)
+    .map((jsonText) => JSON.parse(jsonText) as Record<string, unknown>);
+}
+
+test("POST /api/mcp streams SSE progress and log notifications and persists logging/setLevel across HTTP requests", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const orgRoot = resolve(repoRoot, "..");
+  const server = createUiServer({
+    cwd: repoRoot,
+    backend: createRuntimeBackend(),
+  });
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = extractCsrfToken(html);
+
+    // 1. SSE request for super_mesh_run streams notifications/progress and notifications/message before final JSON-RPC response
+    const sseRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream, application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "sse-1",
+        method: "tools/call",
+        params: {
+          name: "super_mesh_run",
+          arguments: {
+            path: orgRoot,
+            steps: [
+              { node: "super-cli", tool: "super_status", arguments: {} },
+              { node: "super-cli", tool: "super_status", arguments: {} },
+            ],
+          },
+          _meta: { progressToken: "http-tok-1" },
+        },
+      }),
+    });
+    assert.equal(sseRes.status, 200);
+    assert.ok(
+      (sseRes.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream"),
+      "Expected text/event-stream response when Accept includes text/event-stream",
+    );
+
+    const frames = parseSseFrames(await sseRes.text());
+    assert.ok(frames.length >= 3, `Expected multiple SSE frames, got ${frames.length}`);
+    const lastFrame = frames[frames.length - 1];
+    assert.equal(lastFrame.id, "sse-1", "Final SSE frame must be the JSON-RPC response");
+    assert.ok("result" in lastFrame);
+
+    const beforeFinal = frames.slice(0, -1);
+    assert.ok(
+      beforeFinal.some(
+        (f) =>
+          f.method === "notifications/progress" &&
+          (f.params as { progressToken?: unknown })?.progressToken === "http-tok-1",
+      ),
+      "Expected notifications/progress frame before final response",
+    );
+    assert.ok(
+      beforeFinal.some(
+        (f) =>
+          f.method === "notifications/message" &&
+          (f.params as { level?: string })?.level === "info",
+      ),
+      "Expected info notifications/message frame at default debug level",
+    );
+
+    // 2. Set server log level to warning via plain JSON POST /api/mcp
+    const setLevelRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "set-lvl",
+        method: "logging/setLevel",
+        params: { level: "warning" },
+      }),
+    });
+    assert.equal(setLevelRes.status, 200);
+    assert.ok((setLevelRes.headers.get("content-type") ?? "").includes("application/json"));
+    assert.deepEqual(await setLevelRes.json(), { jsonrpc: "2.0", id: "set-lvl", result: {} });
+
+    // 3. Subsequent SSE call suppresses info logs while still delivering warning logs
+    const filteredSseRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "sse-2",
+        method: "tools/call",
+        params: {
+          name: "super_mesh_run",
+          arguments: {
+            path: orgRoot,
+            steps: [
+              { node: "super-cli", tool: "super_status", arguments: {} },
+              { node: "super-cli", tool: "super_status", arguments: {} },
+            ],
+          },
+          _meta: { progressToken: "http-tok-2" },
+        },
+      }),
+    });
+    assert.equal(filteredSseRes.status, 200);
+    const filteredFrames = parseSseFrames(await filteredSseRes.text());
+    const logFrames = filteredFrames.filter((f) => f.method === "notifications/message");
+    assert.ok(
+      logFrames.every((f) => {
+        const level = (f.params as { level?: string })?.level;
+        return level !== "debug" && level !== "info";
+      }),
+      "Expected debug/info notifications to be filtered after logging/setLevel warning",
+    );
+    assert.ok(
+      logFrames.some((f) => (f.params as { level?: string })?.level === "warning"),
+      "Expected warning notification to still be delivered",
+    );
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
+});
+
+test("POST /api/mcp SSE propagates client disconnect to AbortSignal for in-flight tool calls", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  let markStarted!: () => void;
+  const started = new Promise<void>((r) => {
+    markStarted = r;
+  });
+  let markAborted!: () => void;
+  const aborted = new Promise<void>((r) => {
+    markAborted = r;
+  });
+  let markBackendFinished!: () => void;
+  const backendFinished = new Promise<void>((r) => {
+    markBackendFinished = r;
+  });
+  const progressMessages: string[] = [];
+
+  const baseBackend = createRuntimeBackend();
+  const server = createUiServer({
+    cwd: repoRoot,
+    backend: {
+      ...baseBackend,
+      scanSecrets: async () => {
+        markStarted();
+        await new Promise((r) => setTimeout(r, 80));
+        markBackendFinished();
+        return {
+          targetDir: repoRoot,
+          backend: baseBackend.id,
+          filesScanned: 0,
+          findings: [],
+          passed: true,
+        };
+      },
+    },
+    emitProgress: (update) => {
+      if (update.message) progressMessages.push(update.message);
+    },
+  });
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = extractCsrfToken(html);
+
+    const payload = JSON.stringify({
+      jsonrpc: "2.0",
+      id: "abort-1",
+      method: "tools/call",
+      params: {
+        name: "super_secret_scan",
+        arguments: {},
+        _meta: { progressToken: "abort-tok" },
+      },
+    });
+
+    const req = httpRequest({
+      host: "127.0.0.1",
+      port: addr.port,
+      method: "POST",
+      path: "/api/mcp",
+      headers: {
+        Host: `127.0.0.1:${addr.port}`,
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        [CSRF_HEADER_NAME]: csrfToken,
+        "Content-Length": String(Buffer.byteLength(payload)),
+      },
+    });
+    req.on("error", () => {
+      markAborted();
+    });
+    req.write(payload);
+    req.end();
+
+    await started;
+    req.destroy();
+    await aborted;
+    await backendFinished;
+    // Allow microtasks to settle and verify post-abort completion was suppressed by AbortSignal
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.ok(
+      progressMessages.includes("Starting super_secret_scan"),
+      "Expected tool to start before disconnect",
+    );
+    assert.ok(
+      !progressMessages.includes("Completed super_secret_scan"),
+      "Expected AbortSignal to cancel tool before completion progress notification",
+    );
+
+    // Subsequent request on the same server still succeeds cleanly after client disconnect
+    const pingRes = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "after-abort", method: "ping" }),
+    });
+    assert.equal(pingRes.status, 200);
+    assert.deepEqual(await pingRes.json(), { jsonrpc: "2.0", id: "after-abort", result: {} });
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }
 });

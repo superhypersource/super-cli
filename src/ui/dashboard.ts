@@ -152,6 +152,30 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
           }
         };
       }
+      if (tool === 'super_mesh_run') {
+        const steps = Array.isArray(safeArgs.steps) && safeArgs.steps.length > 0
+          ? safeArgs.steps
+          : [{ node: 'super-cli', tool: 'super_status', arguments: {} }];
+        return {
+          ok: true,
+          summary: 'Mesh run completed ' + steps.length + ' hop(s) in demo mode',
+          data: {
+            ok: true,
+            traceId: 'demo-trace-' + Date.now(),
+            hopCount: steps.length,
+            depth: 1,
+            visitedEdges: steps.map((s) => (s.node || 'super-cli') + ':' + (s.tool || 'super_status')),
+            trace: steps.map((s, idx) => ({
+              spanId: 'span-' + (idx + 1),
+              node: s.node || 'super-cli',
+              tool: s.tool || 'super_status',
+              status: 'ok',
+              hopIndex: idx + 1,
+              durationMs: 12
+            }))
+          }
+        };
+      }
       return {
         ok: false,
         summary: 'Unknown demo tool: ' + tool,
@@ -159,10 +183,33 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
       };
     }
 
-    async function simulateDemoMcp(payload) {
+    const DEMO_LOG_LEVEL_SEVERITY = {
+      debug: 0,
+      info: 1,
+      notice: 2,
+      warning: 3,
+      error: 4,
+      critical: 5,
+      alert: 6,
+      emergency: 7
+    };
+    let demoLogLevel = 'debug';
+
+    function shouldEmitDemoLog(level) {
+      const entryRank = Object.prototype.hasOwnProperty.call(DEMO_LOG_LEVEL_SEVERITY, level)
+        ? DEMO_LOG_LEVEL_SEVERITY[level]
+        : 1;
+      const minRank = Object.prototype.hasOwnProperty.call(DEMO_LOG_LEVEL_SEVERITY, demoLogLevel)
+        ? DEMO_LOG_LEVEL_SEVERITY[demoLogLevel]
+        : 0;
+      return entryRank >= minRank;
+    }
+
+    async function simulateDemoMcp(payload, options) {
       const id = payload && Object.prototype.hasOwnProperty.call(payload, 'id') ? payload.id : null;
       const method = payload && payload.method;
       const params = (payload && payload.params) || {};
+      const onNotification = options && typeof options.onNotification === 'function' ? options.onNotification : null;
 
       if (!payload || payload.jsonrpc !== '2.0' || typeof method !== 'string') {
         return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' } };
@@ -172,11 +219,19 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
           jsonrpc: '2.0',
           id,
           result: {
-            protocolVersion: '2024-11-05',
-            capabilities: { tools: {}, resources: {} },
+            protocolVersion: '2025-03-26',
+            capabilities: { tools: {}, resources: {}, logging: {} },
             serverInfo: { name: '${cliName}', version: '${cliVersion}' }
           }
         };
+      }
+      if (method === 'logging/setLevel') {
+        const level = params.level;
+        if (typeof level !== 'string' || !Object.prototype.hasOwnProperty.call(DEMO_LOG_LEVEL_SEVERITY, level)) {
+          return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Unsupported log level: ' + String(level) } };
+        }
+        demoLogLevel = level;
+        return { jsonrpc: '2.0', id, result: {} };
       }
       if (method === 'tools/list') {
         return { jsonrpc: '2.0', id, result: { tools: DEMO_TOOLS } };
@@ -187,7 +242,48 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
         if (!found) {
           return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown or missing tool name: ' + String(toolName) } };
         }
+        const progressToken = params._meta && params._meta.progressToken;
+        if (onNotification) {
+          if (progressToken !== undefined) {
+            onNotification({
+              jsonrpc: '2.0',
+              method: 'notifications/progress',
+              params: { progressToken, progress: 0, total: 2, message: 'Starting ' + toolName }
+            });
+          }
+          if (shouldEmitDemoLog('info')) {
+            onNotification({
+              jsonrpc: '2.0',
+              method: 'notifications/message',
+              params: {
+                level: 'info',
+                logger: '${cliName}.demo',
+                data: { event: 'tool_start', tool: toolName }
+              }
+            });
+          }
+        }
         const toolResult = simulateDemoTool(toolName, params.arguments || {});
+        if (onNotification) {
+          if (progressToken !== undefined) {
+            onNotification({
+              jsonrpc: '2.0',
+              method: 'notifications/progress',
+              params: { progressToken, progress: 2, total: 2, message: 'Completed ' + toolName }
+            });
+          }
+          if (shouldEmitDemoLog('debug')) {
+            onNotification({
+              jsonrpc: '2.0',
+              method: 'notifications/message',
+              params: {
+                level: 'debug',
+                logger: '${cliName}.demo',
+                data: { event: 'tool_complete', tool: toolName, ok: toolResult.ok }
+              }
+            });
+          }
+        }
         return {
           jsonrpc: '2.0',
           id,
@@ -953,6 +1049,166 @@ ${SYNCED_TOKENS_CSS}
       color: var(--emerald);
     }
 
+    /* Live Progress Strip & Inspector Tabs (History / Logs / Protocol) */
+    .progress-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: var(--cyan-soft);
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      color: var(--cyan);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .btn-mini {
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 5px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .btn-mini:hover {
+      border-color: var(--cyan);
+      color: var(--text);
+    }
+
+    .history-list, .stream-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    .history-item {
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+      cursor: pointer;
+    }
+
+    .history-item:hover, .history-item.active {
+      border-color: var(--cyan);
+      background: var(--bg-elevated);
+    }
+
+    .history-item-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .history-item-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .history-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .diff-view {
+      flex: 1;
+      min-height: 240px;
+      max-height: 360px;
+      overflow: auto;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+    }
+
+    .diff-line {
+      padding: 0 10px;
+      white-space: pre;
+    }
+
+    .diff-add {
+      background: rgba(16, 185, 129, 0.14);
+      color: var(--emerald);
+    }
+
+    .diff-del {
+      background: rgba(251, 113, 133, 0.14);
+      color: var(--rose);
+    }
+
+    .diff-ctx {
+      color: var(--text-secondary);
+    }
+
+    .log-row, .proto-row {
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .log-head, .proto-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .log-body, .proto-body {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 140px;
+      overflow: auto;
+    }
+
+    .stream-pane {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+      min-width: 0;
+    }
+
     @media (max-width: 1120px) {
       .bento-grid, .console-grid, .mcp-split {
         grid-template-columns: 1fr;
@@ -1083,11 +1339,14 @@ ${SYNCED_TOKENS_CSS}
       </div>
 
       <div class="console-panel">
-        <div class="console-bar">
+        <div class="console-bar" style="flex-wrap: wrap; gap: 8px;">
           <span style="font-weight: 600;">MCP JSON-RPC 2.0 Inspector</span>
-          <div class="seg-group" role="tablist" aria-label="Inspector sections">
+          <div class="seg-group" role="tablist" aria-label="Inspector sections" style="flex-wrap: wrap;">
             <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
             <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
+            <button id="inspector-tab-history" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="history">History <span id="history-count-badge">(0)</span></button>
+            <button id="inspector-tab-logs" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="logs">Logs <span id="logs-count-badge">(0)</span></button>
+            <button id="inspector-tab-protocol" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="protocol">Protocol <span id="protocol-count-badge">(0)</span></button>
           </div>
         </div>
 
@@ -1136,6 +1395,10 @@ ${SYNCED_TOKENS_CSS}
                 </div>
                 <div id="mcp-error-message" class="error-panel-body"></div>
               </div>
+              <div id="mcp-progress-strip" class="progress-strip hidden" aria-live="polite">
+                <span id="mcp-progress-text">Streaming…</span>
+                <span id="mcp-progress-count" class="mono">0/0</span>
+              </div>
               <pre id="mcp-res" class="pre-out mcp-editor" style="overflow: auto;"></pre>
             </div>
           </div>
@@ -1175,6 +1438,99 @@ ${SYNCED_TOKENS_CSS}
             </div>
           </div>
         </div>
+
+        <div id="inspector-history-view" class="inspector-body hidden">
+          <div class="inspector-subbar">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <span class="mono" style="font-size: 11px; color: var(--text-secondary);">Diff:</span>
+              <select id="history-diff-left" class="mcp-select" aria-label="Base run for diff"></select>
+              <span class="mono" style="font-size: 11px; color: var(--text-muted);">vs</span>
+              <select id="history-diff-right" class="mcp-select" aria-label="Comparison run for diff"></select>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <div class="seg-group" role="tablist" aria-label="History output mode">
+                <button id="history-mode-detail-btn" type="button" class="seg-btn active" data-history-mode="detail">Response</button>
+                <button id="history-mode-diff-btn" type="button" class="seg-btn" data-history-mode="diff">Diff</button>
+              </div>
+              <button id="clear-history-btn" type="button" class="btn-secondary">Clear</button>
+            </div>
+          </div>
+
+          <div class="mcp-split">
+            <div class="mcp-pane">
+              <div class="pane-label">
+                <span>SESSION RUNS</span>
+                <span class="mono" style="color: var(--text-muted);">max 100</span>
+              </div>
+              <div id="mcp-history-list" class="history-list">
+                <div class="empty-note">Execute an MCP tool call to record session run history.</div>
+              </div>
+            </div>
+
+            <div class="mcp-pane">
+              <div class="pane-label">
+                <span id="history-pane-title">SELECTED RESPONSE</span>
+                <span id="history-pane-meta" class="mono" style="color: var(--cyan);">—</span>
+              </div>
+              <pre id="mcp-history-detail" class="pre-out mcp-editor" style="overflow: auto;">Select a recorded run to inspect its response, replay it, or compare two runs.</pre>
+              <div id="mcp-history-diff" class="diff-view hidden" aria-label="Response diff"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="inspector-logs-view" class="inspector-body hidden">
+          <div class="inspector-subbar">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <label for="log-level-select" class="mono" style="font-size: 11.5px; color: var(--text-secondary);">logging/setLevel:</label>
+              <select id="log-level-select" class="mcp-select" aria-label="Minimum server log level">
+                <option value="debug">debug</option>
+                <option value="info">info</option>
+                <option value="notice">notice</option>
+                <option value="warning">warning</option>
+                <option value="error">error</option>
+                <option value="critical">critical</option>
+                <option value="alert">alert</option>
+                <option value="emergency">emergency</option>
+              </select>
+              <span id="log-level-status" class="pill pill-cyan">level: debug</span>
+            </div>
+            <button id="clear-logs-btn" type="button" class="btn-secondary">Clear Logs</button>
+          </div>
+
+          <div class="stream-pane">
+            <div id="mcp-logs-error-panel" class="error-panel hidden" role="alert">
+              <div class="error-panel-head">
+                <span id="mcp-logs-error-title" class="error-panel-title"></span>
+                <span id="mcp-logs-error-code" class="pill pill-rose"></span>
+              </div>
+              <div id="mcp-logs-error-message" class="error-panel-body"></div>
+            </div>
+            <div id="mcp-logs-list" class="stream-list">
+              <div class="empty-note">Live progress and server log notifications will stream here during MCP tool calls.</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="inspector-protocol-view" class="inspector-body hidden">
+          <div class="inspector-subbar">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span class="mono" style="font-size: 11.5px; color: var(--text-secondary);">JSON-RPC 2.0 Traffic</span>
+              <select id="protocol-filter-select" class="mcp-select" aria-label="Filter protocol frames">
+                <option value="all">All frames</option>
+                <option value="outgoing">Outgoing requests</option>
+                <option value="incoming">Incoming responses</option>
+                <option value="notification">Server notifications</option>
+              </select>
+            </div>
+            <button id="clear-protocol-btn" type="button" class="btn-secondary">Clear Traffic</button>
+          </div>
+
+          <div class="stream-pane">
+            <div id="mcp-protocol-list" class="stream-list">
+              <div class="empty-note">Chronological JSON-RPC 2.0 requests, notifications, and responses appear here.</div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   </main>
@@ -1196,6 +1552,22 @@ ${SYNCED_TOKENS_CSS}
     let rawModified = false;
     let activeResourceUri = '';
 
+    const MAX_HISTORY_ENTRIES = 100;
+    const MAX_LOG_ENTRIES = 500;
+    const MAX_PROTOCOL_FRAMES = 500;
+    let runHistoryCounter = 1;
+    let logEntryCounter = 1;
+    let protocolFrameCounter = 1;
+    let runHistory = [];
+    let liveLogs = [];
+    let protocolFrames = [];
+    let selectedHistoryId = null;
+    let historyViewMode = 'detail';
+    let diffLeftId = null;
+    let diffRightId = null;
+    let protocolFilter = 'all';
+    let currentLogLevel = 'debug';
+
     const workspaceEl = document.getElementById('workspace-path');
     const cliTabsEl = document.getElementById('cli-cmd-tabs');
     const cliOutputEl = document.getElementById('cli-output');
@@ -1213,6 +1585,21 @@ ${SYNCED_TOKENS_CSS}
     const mcpResourceMimeEl = document.getElementById('mcp-resource-mime');
     const mcpResourceLatencyEl = document.getElementById('mcp-resource-latency');
     const mcpResourceContentEl = document.getElementById('mcp-resource-content');
+    const mcpProgressStripEl = document.getElementById('mcp-progress-strip');
+    const mcpProgressTextEl = document.getElementById('mcp-progress-text');
+    const mcpProgressCountEl = document.getElementById('mcp-progress-count');
+    const mcpHistoryListEl = document.getElementById('mcp-history-list');
+    const mcpHistoryDetailEl = document.getElementById('mcp-history-detail');
+    const mcpHistoryDiffEl = document.getElementById('mcp-history-diff');
+    const historyDiffLeftEl = document.getElementById('history-diff-left');
+    const historyDiffRightEl = document.getElementById('history-diff-right');
+    const historyPaneTitleEl = document.getElementById('history-pane-title');
+    const historyPaneMetaEl = document.getElementById('history-pane-meta');
+    const logLevelSelectEl = document.getElementById('log-level-select');
+    const logLevelStatusEl = document.getElementById('log-level-status');
+    const mcpLogsListEl = document.getElementById('mcp-logs-list');
+    const protocolFilterSelectEl = document.getElementById('protocol-filter-select');
+    const mcpProtocolListEl = document.getElementById('mcp-protocol-list');
     const csrfMetaEl = document.querySelector('meta[name="super-csrf-token"]');
     const csrfToken = csrfMetaEl ? (csrfMetaEl.getAttribute('content') || '').trim() : '';
 
@@ -1279,18 +1666,137 @@ ${SYNCED_TOKENS_CSS}
       }
     }
 
-    async function postMcp(payload) {
+    function formatClockTime(isoString) {
+      try {
+        return new Date(isoString).toLocaleTimeString([], { hour12: false });
+      } catch {
+        return isoString;
+      }
+    }
+
+    function recordProtocolFrame(direction, payload) {
+      if (!payload || typeof payload !== 'object') return;
+      const hasId = Object.prototype.hasOwnProperty.call(payload, 'id') && payload.id !== undefined;
+      let kind = direction === 'outgoing' ? 'request' : 'response';
+      if (direction === 'incoming' && !hasId && typeof payload.method === 'string') {
+        kind = 'notification';
+      } else if (direction === 'incoming' && payload.error) {
+        kind = 'error';
+      }
+      const entry = {
+        id: protocolFrameCounter++,
+        timestamp: new Date().toISOString(),
+        direction,
+        kind,
+        method: typeof payload.method === 'string'
+          ? payload.method
+          : (hasId ? ('id=' + String(payload.id)) : 'frame'),
+        payload
+      };
+      protocolFrames.push(entry);
+      if (protocolFrames.length > MAX_PROTOCOL_FRAMES) {
+        protocolFrames.shift();
+      }
+      document.getElementById('protocol-count-badge').textContent = '(' + protocolFrames.length + ')';
+      renderProtocolFrames();
+    }
+
+    function appendLogEntry(entry) {
+      liveLogs.push({
+        id: logEntryCounter++,
+        timestamp: new Date().toISOString(),
+        ...entry
+      });
+      if (liveLogs.length > MAX_LOG_ENTRIES) {
+        liveLogs.shift();
+      }
+      document.getElementById('logs-count-badge').textContent = '(' + liveLogs.length + ')';
+      renderLogsList();
+    }
+
+    function handleIncomingNotification(frame) {
+      if (!frame || typeof frame !== 'object') return;
+      const params = frame.params && typeof frame.params === 'object' ? frame.params : {};
+      if (frame.method === 'notifications/progress') {
+        const progress = typeof params.progress === 'number' ? params.progress : 0;
+        const total = typeof params.total === 'number' ? params.total : null;
+        const msg = typeof params.message === 'string' ? params.message : 'Progress update';
+        if (mcpProgressStripEl) {
+          mcpProgressStripEl.classList.remove('hidden');
+          mcpProgressTextEl.textContent = msg;
+          mcpProgressCountEl.textContent = total !== null ? (progress + '/' + total) : String(progress);
+        }
+        appendLogEntry({
+          kind: 'progress',
+          level: 'progress',
+          logger: 'progress:' + String(params.progressToken ?? ''),
+          message: msg + (total !== null ? (' (' + progress + '/' + total + ')') : (' (' + progress + ')'))
+        });
+        return;
+      }
+      if (frame.method === 'notifications/message') {
+        const level = typeof params.level === 'string' ? params.level : 'info';
+        const logger = typeof params.logger === 'string' ? params.logger : 'server';
+        const dataText = typeof params.data === 'string'
+          ? params.data
+          : JSON.stringify(params.data ?? {}, null, 2);
+        appendLogEntry({
+          kind: 'log',
+          level,
+          logger,
+          message: dataText
+        });
+      }
+    }
+
+    function parseSseEventBlock(block) {
+      const lines = block.split(/\\r?\\n/);
+      const dataLines = [];
+      for (const line of lines) {
+        if (line.startsWith('data:')) {
+          const raw = line.slice(5);
+          dataLines.push(raw.startsWith(' ') ? raw.slice(1) : raw);
+        }
+      }
+      if (dataLines.length === 0) return null;
+      const joined = dataLines.join('\\n').trim();
+      if (!joined) return null;
+      try {
+        return JSON.parse(joined);
+      } catch {
+        return null;
+      }
+    }
+
+    async function postMcp(payload, options) {
+      const opts = options || {};
+      const wantStream = Boolean(opts.stream);
+      recordProtocolFrame('outgoing', payload);
+
+      const handleNotif = (frame) => {
+        recordProtocolFrame('incoming', frame);
+        handleIncomingNotification(frame);
+        if (typeof opts.onNotification === 'function') {
+          opts.onNotification(frame);
+        }
+      };
+
       if (IS_DEMO_MODE) {
-        const json = await simulateDemoMcp(payload);
+        const json = await simulateDemoMcp(payload, { onNotification: handleNotif });
+        recordProtocolFrame('incoming', json);
         return { ok: true, httpStatus: 200, json };
       }
+
+      const headers = buildApiHeaders();
+      headers['Accept'] = wantStream ? 'text/event-stream, application/json' : 'application/json';
 
       let res;
       try {
         res = await fetch('/api/mcp', {
           method: 'POST',
-          headers: buildApiHeaders(),
-          body: JSON.stringify(payload)
+          headers,
+          body: JSON.stringify(payload),
+          signal: opts.signal
         });
       } catch (err) {
         return {
@@ -1303,12 +1809,79 @@ ${SYNCED_TOKENS_CSS}
         };
       }
 
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let finalResponse = null;
+
+        const processFrame = (frame) => {
+          if (!frame || typeof frame !== 'object') return;
+          const isResponse =
+            Object.prototype.hasOwnProperty.call(frame, 'id') &&
+            frame.id !== undefined &&
+            ('result' in frame || 'error' in frame);
+          if (isResponse) {
+            finalResponse = frame;
+            recordProtocolFrame('incoming', frame);
+          } else {
+            handleNotif(frame);
+          }
+        };
+
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split(/\\r?\\n\\r?\\n/);
+            buffer = blocks.pop() || '';
+            for (const block of blocks) {
+              const parsedFrame = parseSseEventBlock(block);
+              if (parsedFrame) processFrame(parsedFrame);
+            }
+          }
+          buffer += decoder.decode();
+          if (buffer.trim().length > 0) {
+            const parsedFrame = parseSseEventBlock(buffer);
+            if (parsedFrame) processFrame(parsedFrame);
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            httpStatus: res.status,
+            errorKind: 'network',
+            errorTitle: 'SSE Stream Error',
+            errorCode: 'STREAM',
+            errorMessage: err instanceof Error ? err.message : String(err)
+          };
+        }
+
+        if (!finalResponse) {
+          return {
+            ok: false,
+            httpStatus: res.status,
+            errorKind: 'parse',
+            errorTitle: 'Incomplete SSE Stream',
+            errorCode: 'STREAM',
+            errorMessage: 'SSE stream ended without a JSON-RPC response frame.'
+          };
+        }
+
+        return { ok: true, httpStatus: res.status, json: finalResponse };
+      }
+
       const rawText = await res.text();
       let parsed = null;
       try {
         parsed = rawText ? JSON.parse(rawText) : null;
       } catch {
         parsed = null;
+      }
+
+      if (parsed && typeof parsed === 'object') {
+        recordProtocolFrame('incoming', parsed);
       }
 
       if (!res.ok) {
@@ -1625,22 +2198,461 @@ ${SYNCED_TOKENS_CSS}
 
     function setInspectorTab(tab) {
       activeInspectorTab = tab;
-      const toolsBtn = document.getElementById('inspector-tab-tools');
-      const resBtn = document.getElementById('inspector-tab-resources');
-      const toolsView = document.getElementById('inspector-tools-view');
-      const resView = document.getElementById('inspector-resources-view');
-
-      toolsBtn.classList.toggle('active', tab === 'tools');
-      toolsBtn.setAttribute('aria-selected', String(tab === 'tools'));
-      resBtn.classList.toggle('active', tab === 'resources');
-      resBtn.setAttribute('aria-selected', String(tab === 'resources'));
-
-      toolsView.classList.toggle('hidden', tab !== 'tools');
-      resView.classList.toggle('hidden', tab !== 'resources');
+      const tabs = ['tools', 'resources', 'history', 'logs', 'protocol'];
+      for (const name of tabs) {
+        const btn = document.getElementById('inspector-tab-' + name);
+        const view = document.getElementById('inspector-' + name + '-view');
+        const isActive = tab === name;
+        if (btn) {
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-selected', String(isActive));
+        }
+        if (view) {
+          view.classList.toggle('hidden', !isActive);
+        }
+      }
 
       if (tab === 'resources' && discoveredResources.length > 0 && !activeResourceUri) {
         void readResource(discoveredResources[0].uri);
+      } else if (tab === 'history') {
+        renderHistoryView();
+      } else if (tab === 'logs') {
+        renderLogsList();
+      } else if (tab === 'protocol') {
+        renderProtocolFrames();
       }
+    }
+
+    function recordRunHistory(entry) {
+      runHistory.unshift(entry);
+      if (runHistory.length > MAX_HISTORY_ENTRIES) {
+        runHistory.length = MAX_HISTORY_ENTRIES;
+      }
+      selectedHistoryId = entry.id;
+      if (runHistory.length >= 2) {
+        diffRightId = runHistory[0].id;
+        diffLeftId = runHistory[1].id;
+      } else if (runHistory.length === 1) {
+        diffLeftId = runHistory[0].id;
+        diffRightId = runHistory[0].id;
+      }
+      document.getElementById('history-count-badge').textContent = '(' + runHistory.length + ')';
+      renderHistoryView();
+    }
+
+    function replayHistoryRun(entry) {
+      if (!entry || !entry.request) return;
+      const reqCopy = JSON.parse(JSON.stringify(entry.request));
+      if (reqCopy && typeof reqCopy === 'object') {
+        reqCopy.id = nextRpcId();
+      }
+      mcpReqEl.value = JSON.stringify(reqCopy, null, 2);
+
+      if (
+        reqCopy &&
+        reqCopy.method === 'tools/call' &&
+        reqCopy.params &&
+        typeof reqCopy.params.name === 'string' &&
+        getToolByName(reqCopy.params.name)
+      ) {
+        const tool = getToolByName(reqCopy.params.name);
+        activeToolName = tool.name;
+        mcpSelectEl.value = tool.name;
+        const nextState = getDefaultFormState(tool);
+        let hasComplexArgs = false;
+        if (reqCopy.params.arguments && typeof reqCopy.params.arguments === 'object') {
+          for (const [k, v] of Object.entries(reqCopy.params.arguments)) {
+            if (v !== null && typeof v === 'object') {
+              hasComplexArgs = true;
+            } else {
+              nextState[k] = v;
+            }
+          }
+        }
+        formStateByTool[tool.name] = nextState;
+        renderToolForm(tool);
+        mcpReqEl.value = JSON.stringify(reqCopy, null, 2);
+        rawModified = hasComplexArgs || entry.editorMode === 'raw';
+        setEditorMode(rawModified ? 'raw' : 'form');
+      } else {
+        rawModified = true;
+        setEditorMode('raw');
+      }
+      setInspectorTab('tools');
+    }
+
+    function computeLineDiff(leftText, rightText) {
+      const a = String(leftText || '').split('\\n');
+      const b = String(rightText || '').split('\\n');
+      const m = a.length;
+      const n = b.length;
+
+      if (m * n > 250000) {
+        const out = [];
+        const maxLen = Math.max(m, n);
+        for (let i = 0; i < maxLen; i += 1) {
+          if (i < m && i < n && a[i] === b[i]) {
+            out.push({ type: 'ctx', text: a[i] });
+          } else {
+            if (i < m) out.push({ type: 'del', text: a[i] });
+            if (i < n) out.push({ type: 'add', text: b[i] });
+          }
+        }
+        return out;
+      }
+
+      const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+      for (let i = m - 1; i >= 0; i -= 1) {
+        for (let j = n - 1; j >= 0; j -= 1) {
+          if (a[i] === b[j]) {
+            dp[i][j] = dp[i + 1][j + 1] + 1;
+          } else {
+            dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+          }
+        }
+      }
+
+      const diff = [];
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        if (a[i] === b[j]) {
+          diff.push({ type: 'ctx', text: a[i] });
+          i += 1;
+          j += 1;
+        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+          diff.push({ type: 'del', text: a[i] });
+          i += 1;
+        } else {
+          diff.push({ type: 'add', text: b[j] });
+          j += 1;
+        }
+      }
+      while (i < m) {
+        diff.push({ type: 'del', text: a[i] });
+        i += 1;
+      }
+      while (j < n) {
+        diff.push({ type: 'add', text: b[j] });
+        j += 1;
+      }
+      return diff;
+    }
+
+    function setHistoryViewMode(mode) {
+      historyViewMode = mode;
+      document.getElementById('history-mode-detail-btn').classList.toggle('active', mode === 'detail');
+      document.getElementById('history-mode-diff-btn').classList.toggle('active', mode === 'diff');
+      mcpHistoryDetailEl.classList.toggle('hidden', mode !== 'detail');
+      mcpHistoryDiffEl.classList.toggle('hidden', mode !== 'diff');
+      renderHistoryRightPane();
+    }
+
+    function renderHistoryRightPane() {
+      if (historyViewMode === 'diff') {
+        const left = runHistory.find((r) => r.id === diffLeftId) || null;
+        const right = runHistory.find((r) => r.id === diffRightId) || null;
+        historyPaneTitleEl.textContent = 'RESPONSE DIFF';
+        mcpHistoryDiffEl.innerHTML = '';
+
+        if (!left || !right) {
+          historyPaneMetaEl.textContent = 'Select 2 runs';
+          const note = document.createElement('div');
+          note.className = 'empty-note';
+          note.style.margin = '10px';
+          note.textContent = 'Run at least two tool calls and select them above to compare responses.';
+          mcpHistoryDiffEl.appendChild(note);
+          return;
+        }
+
+        historyPaneMetaEl.textContent = '#' + left.id + ' → #' + right.id;
+        const leftText = typeof left.response === 'string' ? left.response : JSON.stringify(left.response, null, 2);
+        const rightText = typeof right.response === 'string' ? right.response : JSON.stringify(right.response, null, 2);
+        const lines = computeLineDiff(leftText, rightText);
+        let added = 0;
+        let removed = 0;
+        for (const item of lines) {
+          const lineEl = document.createElement('div');
+          lineEl.className = 'diff-line ' + (item.type === 'add' ? 'diff-add' : item.type === 'del' ? 'diff-del' : 'diff-ctx');
+          const prefix = item.type === 'add' ? '+ ' : item.type === 'del' ? '- ' : '  ';
+          if (item.type === 'add') added += 1;
+          if (item.type === 'del') removed += 1;
+          lineEl.textContent = prefix + item.text;
+          mcpHistoryDiffEl.appendChild(lineEl);
+        }
+        historyPaneMetaEl.textContent = '#' + left.id + ' → #' + right.id + ' (+' + added + ' / -' + removed + ')';
+        return;
+      }
+
+      const selected = runHistory.find((r) => r.id === selectedHistoryId) || runHistory[0] || null;
+      historyPaneTitleEl.textContent = 'SELECTED RESPONSE';
+      if (!selected) {
+        historyPaneMetaEl.textContent = '—';
+        mcpHistoryDetailEl.textContent = 'Select a recorded run to inspect its response, replay it, or compare two runs.';
+        return;
+      }
+      historyPaneMetaEl.textContent = '#' + selected.id + ' · ' + selected.toolName + ' · ' + selected.elapsedMs;
+      mcpHistoryDetailEl.textContent = typeof selected.response === 'string'
+        ? selected.response
+        : JSON.stringify(selected.response, null, 2);
+    }
+
+    function renderHistoryView() {
+      historyDiffLeftEl.innerHTML = '';
+      historyDiffRightEl.innerHTML = '';
+      for (const run of runHistory) {
+        const label = '#' + run.id + ' ' + run.toolName + ' (' + run.statusLabel + ')';
+        const optL = document.createElement('option');
+        optL.value = String(run.id);
+        optL.textContent = label;
+        historyDiffLeftEl.appendChild(optL);
+
+        const optR = document.createElement('option');
+        optR.value = String(run.id);
+        optR.textContent = label;
+        historyDiffRightEl.appendChild(optR);
+      }
+      if (diffLeftId !== null) historyDiffLeftEl.value = String(diffLeftId);
+      if (diffRightId !== null) historyDiffRightEl.value = String(diffRightId);
+
+      mcpHistoryListEl.innerHTML = '';
+      if (runHistory.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-note';
+        empty.textContent = 'Execute an MCP tool call to record session run history.';
+        mcpHistoryListEl.appendChild(empty);
+        renderHistoryRightPane();
+        return;
+      }
+
+      for (const run of runHistory) {
+        const item = document.createElement('div');
+        item.className = 'history-item' + (run.id === selectedHistoryId ? ' active' : '');
+        item.setAttribute('data-history-id', String(run.id));
+        item.addEventListener('click', () => {
+          selectedHistoryId = run.id;
+          setHistoryViewMode('detail');
+          renderHistoryView();
+        });
+
+        const head = document.createElement('div');
+        head.className = 'history-item-head';
+
+        const title = document.createElement('span');
+        title.className = 'mono';
+        title.style.fontWeight = '600';
+        title.style.color = 'var(--emerald)';
+        title.textContent = '#' + run.id + ' ' + run.toolName;
+
+        const statusPill = document.createElement('span');
+        statusPill.className = 'pill ' + (run.status === 'ok' ? 'pill-emerald' : run.status === 'demo' ? 'pill-amber' : 'pill-rose');
+        statusPill.textContent = run.statusLabel;
+
+        head.appendChild(title);
+        head.appendChild(statusPill);
+
+        const meta = document.createElement('div');
+        meta.className = 'history-item-meta';
+
+        const timeSpan = document.createElement('span');
+        timeSpan.textContent = formatClockTime(run.timestamp) + ' · ' + run.elapsedMs;
+
+        const actions = document.createElement('div');
+        actions.className = 'history-actions';
+
+        const replayBtn = document.createElement('button');
+        replayBtn.type = 'button';
+        replayBtn.className = 'btn-mini';
+        replayBtn.textContent = 'Replay';
+        replayBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          replayHistoryRun(run);
+        });
+
+        const diffBtn = document.createElement('button');
+        diffBtn.type = 'button';
+        diffBtn.className = 'btn-mini';
+        diffBtn.textContent = 'Diff';
+        diffBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (selectedHistoryId && selectedHistoryId !== run.id) {
+            diffLeftId = selectedHistoryId;
+            diffRightId = run.id;
+          } else {
+            diffRightId = run.id;
+          }
+          setHistoryViewMode('diff');
+          renderHistoryView();
+        });
+
+        actions.appendChild(replayBtn);
+        actions.appendChild(diffBtn);
+        meta.appendChild(timeSpan);
+        meta.appendChild(actions);
+
+        item.appendChild(head);
+        item.appendChild(meta);
+        mcpHistoryListEl.appendChild(item);
+      }
+
+      renderHistoryRightPane();
+    }
+
+    function getLogBadgeClass(level) {
+      if (level === 'progress') return 'pill pill-cyan';
+      if (level === 'notice') return 'pill pill-emerald';
+      if (level === 'warning') return 'pill pill-amber';
+      if (level === 'error' || level === 'critical' || level === 'alert' || level === 'emergency') {
+        return 'pill pill-rose';
+      }
+      if (level === 'info') return 'pill pill-cyan';
+      return 'pill';
+    }
+
+    function renderLogsList() {
+      mcpLogsListEl.innerHTML = '';
+      if (liveLogs.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-note';
+        empty.textContent = 'Live progress and server log notifications will stream here during MCP tool calls.';
+        mcpLogsListEl.appendChild(empty);
+        return;
+      }
+
+      for (const entry of liveLogs) {
+        const row = document.createElement('div');
+        row.className = 'log-row';
+
+        const head = document.createElement('div');
+        head.className = 'log-head';
+
+        const left = document.createElement('div');
+        left.style.display = 'flex';
+        left.style.alignItems = 'center';
+        left.style.gap = '6px';
+
+        const levelPill = document.createElement('span');
+        levelPill.className = getLogBadgeClass(entry.level);
+        levelPill.textContent = String(entry.level || 'info').toUpperCase();
+
+        const loggerSpan = document.createElement('span');
+        loggerSpan.style.color = 'var(--text-secondary)';
+        loggerSpan.textContent = entry.logger || 'server';
+
+        left.appendChild(levelPill);
+        left.appendChild(loggerSpan);
+
+        const timeSpan = document.createElement('span');
+        timeSpan.style.color = 'var(--text-muted)';
+        timeSpan.textContent = formatClockTime(entry.timestamp);
+
+        head.appendChild(left);
+        head.appendChild(timeSpan);
+
+        const body = document.createElement('pre');
+        body.className = 'log-body';
+        body.textContent = entry.message;
+
+        row.appendChild(head);
+        row.appendChild(body);
+        mcpLogsListEl.appendChild(row);
+      }
+      mcpLogsListEl.scrollTop = mcpLogsListEl.scrollHeight;
+    }
+
+    function renderProtocolFrames() {
+      mcpProtocolListEl.innerHTML = '';
+      const filtered = protocolFrames.filter((f) => {
+        if (protocolFilter === 'all') return true;
+        if (protocolFilter === 'outgoing') return f.direction === 'outgoing';
+        if (protocolFilter === 'incoming') return f.direction === 'incoming' && f.kind !== 'notification';
+        if (protocolFilter === 'notification') return f.kind === 'notification';
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-note';
+        empty.textContent = 'No JSON-RPC 2.0 frames match the current filter.';
+        mcpProtocolListEl.appendChild(empty);
+        return;
+      }
+
+      for (const frame of filtered) {
+        const row = document.createElement('div');
+        row.className = 'proto-row';
+
+        const head = document.createElement('div');
+        head.className = 'proto-head';
+
+        const left = document.createElement('div');
+        left.style.display = 'flex';
+        left.style.alignItems = 'center';
+        left.style.gap = '6px';
+
+        const dirPill = document.createElement('span');
+        if (frame.direction === 'outgoing') {
+          dirPill.className = 'pill pill-cyan';
+          dirPill.textContent = '→ OUT';
+        } else if (frame.kind === 'notification') {
+          dirPill.className = 'pill pill-amber';
+          dirPill.textContent = '← NOTIF';
+        } else if (frame.kind === 'error') {
+          dirPill.className = 'pill pill-rose';
+          dirPill.textContent = '← ERR';
+        } else {
+          dirPill.className = 'pill pill-emerald';
+          dirPill.textContent = '← IN';
+        }
+
+        const methodSpan = document.createElement('span');
+        methodSpan.style.fontWeight = '600';
+        methodSpan.textContent = frame.method;
+
+        left.appendChild(dirPill);
+        left.appendChild(methodSpan);
+
+        const timeSpan = document.createElement('span');
+        timeSpan.style.color = 'var(--text-muted)';
+        timeSpan.textContent = '#' + frame.id + ' · ' + formatClockTime(frame.timestamp);
+
+        head.appendChild(left);
+        head.appendChild(timeSpan);
+
+        const body = document.createElement('pre');
+        body.className = 'proto-body';
+        body.textContent = JSON.stringify(frame.payload, null, 2);
+
+        row.appendChild(head);
+        row.appendChild(body);
+        mcpProtocolListEl.appendChild(row);
+      }
+      mcpProtocolListEl.scrollTop = mcpProtocolListEl.scrollHeight;
+    }
+
+    async function setServerLogLevel(level) {
+      hideErrorPanel('mcp-logs');
+      const outcome = await postMcp({
+        jsonrpc: '2.0',
+        id: nextRpcId(),
+        method: 'logging/setLevel',
+        params: { level }
+      });
+
+      if (!outcome.ok || (outcome.json && outcome.json.error)) {
+        const title = !outcome.ok ? (outcome.errorTitle || 'Set Log Level Error') : ('JSON-RPC Error (' + outcome.json.error.code + ')');
+        const code = !outcome.ok ? (outcome.errorCode || 'ERROR') : ('RPC ' + outcome.json.error.code);
+        const msg = !outcome.ok ? (outcome.errorMessage || 'Failed to update log level') : outcome.json.error.message;
+        showErrorPanel('mcp-logs', title, code, msg);
+        logLevelSelectEl.value = currentLogLevel;
+        return;
+      }
+
+      currentLogLevel = level;
+      logLevelStatusEl.textContent = 'level: ' + level;
+      logLevelStatusEl.className = level === 'warning' || level === 'error' || level === 'critical' || level === 'alert' || level === 'emergency'
+        ? 'pill pill-amber'
+        : 'pill pill-cyan';
     }
 
     function renderDiscoveredTools() {
@@ -1769,7 +2781,11 @@ ${SYNCED_TOKENS_CSS}
 
     async function sendMcp() {
       const started = performance.now();
+      const usedEditorMode = editorMode;
       hideErrorPanel('mcp');
+      if (mcpProgressStripEl) {
+        mcpProgressStripEl.classList.add('hidden');
+      }
 
       let payload;
       if (editorMode === 'form') {
@@ -1778,13 +2794,15 @@ ${SYNCED_TOKENS_CSS}
           showErrorPanel('mcp', 'No Tool Selected', 'CLIENT', 'Select a discovered MCP tool before executing.');
           return;
         }
+        const rpcId = nextRpcId();
         payload = {
           jsonrpc: '2.0',
-          id: nextRpcId(),
+          id: rpcId,
           method: 'tools/call',
           params: {
             name: tool.name,
-            arguments: buildArgumentsFromForm(tool)
+            arguments: buildArgumentsFromForm(tool),
+            _meta: { progressToken: 'mc-' + rpcId }
           }
         };
         mcpReqEl.value = JSON.stringify(payload, null, 2);
@@ -1799,19 +2817,53 @@ ${SYNCED_TOKENS_CSS}
           mcpResEl.textContent = '';
           return;
         }
+        if (
+          payload &&
+          typeof payload === 'object' &&
+          payload.method === 'tools/call' &&
+          payload.params &&
+          typeof payload.params === 'object' &&
+          !Array.isArray(payload.params)
+        ) {
+          const existingMeta =
+            payload.params._meta && typeof payload.params._meta === 'object' && !Array.isArray(payload.params._meta)
+              ? payload.params._meta
+              : {};
+          if (existingMeta.progressToken === undefined) {
+            payload.params._meta = { ...existingMeta, progressToken: 'mc-' + (payload.id ?? nextRpcId()) };
+          }
+        }
       }
 
-      const outcome = await postMcp(payload);
+      const outcome = await postMcp(payload, { stream: true });
       const elapsed = (performance.now() - started).toFixed(1) + 'ms';
       mcpLatencyEl.textContent = elapsed;
 
+      const toolLabel =
+        payload && payload.method === 'tools/call' && payload.params && typeof payload.params.name === 'string'
+          ? payload.params.name
+          : (payload && typeof payload.method === 'string' ? payload.method : 'rpc');
+
       if (!outcome.ok) {
+        const statusLabel = outcome.errorCode || 'ERROR';
         mcpResStatusEl.className = 'pill pill-rose';
-        mcpResStatusEl.textContent = outcome.errorCode || 'ERROR';
-        showErrorPanel('mcp', outcome.errorTitle || 'MCP Request Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Request failed');
+        mcpResStatusEl.textContent = statusLabel;
+        showErrorPanel('mcp', outcome.errorTitle || 'MCP Request Error', statusLabel, outcome.errorMessage || 'Request failed');
         mcpResEl.textContent = outcome.json
           ? JSON.stringify(outcome.json, null, 2)
           : (outcome.rawText || '');
+        recordRunHistory({
+          id: runHistoryCounter++,
+          timestamp: new Date().toISOString(),
+          method: payload && payload.method ? payload.method : 'unknown',
+          toolName: toolLabel,
+          request: payload,
+          response: outcome.json || outcome.rawText || outcome.errorMessage || 'Request failed',
+          status: 'error',
+          statusLabel,
+          elapsedMs: elapsed,
+          editorMode: usedEditorMode
+        });
         return;
       }
 
@@ -1828,6 +2880,18 @@ ${SYNCED_TOKENS_CSS}
           codeLabel,
           json.error.message || 'Unknown JSON-RPC error'
         );
+        recordRunHistory({
+          id: runHistoryCounter++,
+          timestamp: new Date().toISOString(),
+          method: payload && payload.method ? payload.method : 'unknown',
+          toolName: toolLabel,
+          request: payload,
+          response: json,
+          status: 'error',
+          statusLabel: codeLabel,
+          elapsedMs: elapsed,
+          editorMode: usedEditorMode
+        });
         return;
       }
 
@@ -1840,11 +2904,36 @@ ${SYNCED_TOKENS_CSS}
           'isError',
           extractToolErrorMessage(json.result)
         );
+        recordRunHistory({
+          id: runHistoryCounter++,
+          timestamp: new Date().toISOString(),
+          method: payload && payload.method ? payload.method : 'unknown',
+          toolName: toolLabel,
+          request: payload,
+          response: json,
+          status: 'error',
+          statusLabel: 'isError: true',
+          elapsedMs: elapsed,
+          editorMode: usedEditorMode
+        });
         return;
       }
 
+      const okLabel = IS_DEMO_MODE ? 'DEMO OK' : 'OK';
       mcpResStatusEl.className = IS_DEMO_MODE ? 'pill pill-amber' : 'pill pill-emerald';
-      mcpResStatusEl.textContent = IS_DEMO_MODE ? 'DEMO OK' : 'OK';
+      mcpResStatusEl.textContent = okLabel;
+      recordRunHistory({
+        id: runHistoryCounter++,
+        timestamp: new Date().toISOString(),
+        method: payload && payload.method ? payload.method : 'unknown',
+        toolName: toolLabel,
+        request: payload,
+        response: json,
+        status: IS_DEMO_MODE ? 'demo' : 'ok',
+        statusLabel: okLabel,
+        elapsedMs: elapsed,
+        editorMode: usedEditorMode
+      });
     }
 
     async function loadResourcesList() {
@@ -2110,6 +3199,66 @@ ${SYNCED_TOKENS_CSS}
 
     document.getElementById('inspector-tab-resources').addEventListener('click', () => {
       setInspectorTab('resources');
+    });
+
+    document.getElementById('inspector-tab-history').addEventListener('click', () => {
+      setInspectorTab('history');
+    });
+
+    document.getElementById('inspector-tab-logs').addEventListener('click', () => {
+      setInspectorTab('logs');
+    });
+
+    document.getElementById('inspector-tab-protocol').addEventListener('click', () => {
+      setInspectorTab('protocol');
+    });
+
+    document.getElementById('history-mode-detail-btn').addEventListener('click', () => {
+      setHistoryViewMode('detail');
+    });
+
+    document.getElementById('history-mode-diff-btn').addEventListener('click', () => {
+      setHistoryViewMode('diff');
+    });
+
+    historyDiffLeftEl.addEventListener('change', () => {
+      diffLeftId = Number(historyDiffLeftEl.value) || null;
+      setHistoryViewMode('diff');
+    });
+
+    historyDiffRightEl.addEventListener('change', () => {
+      diffRightId = Number(historyDiffRightEl.value) || null;
+      setHistoryViewMode('diff');
+    });
+
+    document.getElementById('clear-history-btn').addEventListener('click', () => {
+      runHistory = [];
+      selectedHistoryId = null;
+      diffLeftId = null;
+      diffRightId = null;
+      document.getElementById('history-count-badge').textContent = '(0)';
+      renderHistoryView();
+    });
+
+    logLevelSelectEl.addEventListener('change', () => {
+      void setServerLogLevel(logLevelSelectEl.value);
+    });
+
+    document.getElementById('clear-logs-btn').addEventListener('click', () => {
+      liveLogs = [];
+      document.getElementById('logs-count-badge').textContent = '(0)';
+      renderLogsList();
+    });
+
+    protocolFilterSelectEl.addEventListener('change', () => {
+      protocolFilter = protocolFilterSelectEl.value;
+      renderProtocolFrames();
+    });
+
+    document.getElementById('clear-protocol-btn').addEventListener('click', () => {
+      protocolFrames = [];
+      document.getElementById('protocol-count-badge').textContent = '(0)';
+      renderProtocolFrames();
     });
 
     document.getElementById('mode-form-btn').addEventListener('click', () => {
