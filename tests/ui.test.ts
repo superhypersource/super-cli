@@ -534,3 +534,24 @@ test("renderMissionControlHtml renders explicit demo mode with all registered to
     assert.ok(demoHtml.includes(tool.name), `Expected demo HTML to include ${tool.name}`);
   }
 });
+
+test("renderMissionControlHtml embeds SHS_ARIA helper and exposes WAI-ARIA tabs, toggles, and status regions", () => {
+  const html = renderMissionControlHtml("superhypersource/super-cli");
+
+  assert.ok(html.includes("globalScope.SHS_ARIA ="), "Expected synced SHS_ARIA helper to be inlined");
+  assert.match(html, /id="json-toggle"[^>]*aria-pressed="false"/);
+  assert.match(html, /id="cli-output-panel"[^>]*role="tabpanel"/);
+  assert.match(html, /id="inspector-tabs"[^>]*role="tablist"/);
+  assert.match(html, /id="inspector-tab-tools"[^>]*role="tab"[^>]*aria-selected="true"[^>]*aria-controls="inspector-tools-view"[^>]*tabindex="0"/);
+  assert.match(html, /id="inspector-tab-resources"[^>]*role="tab"[^>]*aria-selected="false"[^>]*aria-controls="inspector-resources-view"[^>]*tabindex="-1"/);
+  assert.match(html, /id="inspector-tools-view"[^>]*role="tabpanel"[^>]*aria-labelledby="inspector-tab-tools"/);
+  assert.match(html, /id="inspector-resources-view"[^>]*role="tabpanel"[^>]*aria-labelledby="inspector-tab-resources"/);
+  assert.match(html, /id="editor-mode-tabs"[^>]*role="tablist"/);
+  assert.match(html, /id="mode-form-btn"[^>]*role="tab"[^>]*aria-selected="true"[^>]*aria-controls="mcp-tool-form"[^>]*tabindex="0"/);
+  assert.match(html, /id="mode-raw-btn"[^>]*role="tab"[^>]*aria-selected="false"[^>]*aria-controls="mcp-raw-wrap"[^>]*tabindex="-1"/);
+  assert.match(html, /id="mcp-tool-form"[^>]*role="tabpanel"[^>]*aria-labelledby="mode-form-btn"/);
+  assert.match(html, /id="mcp-raw-wrap"[^>]*role="tabpanel"[^>]*aria-labelledby="mode-raw-btn"/);
+  assert.match(html, /<div role="status" aria-live="polite" aria-atomic="true">\s*<div id="scan-status-title"/);
+  assert.match(html, /id="mcp-res-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+});
+
