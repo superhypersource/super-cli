@@ -31,3 +31,17 @@ jobs:
     with:
       run-npm-audit: true
       npm-audit-level: 'high'
+
+  quality-gates:
+    uses: superhypersource/.github/.github/workflows/reusable-quality-gates-v1.yml@main
+    with:
+      node-version: '22'
+      install-command: 'npm ci'
+      cache-npm: true
+      run-e2e: true
+      e2e-command: 'npm run test:e2e'
+      run-axe: true
+      axe-command: 'npm run test:a11y'
+      run-latency-budget: true
+      latency-budget-command: 'npm run verify:latency'
+      artifact-name-prefix: 'super-cli'
