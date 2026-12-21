@@ -93,6 +93,7 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Origin: baseUrl,
         [CSRF_HEADER_NAME]: csrfToken,
       },
       body: JSON.stringify({
@@ -113,6 +114,7 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Origin: baseUrl,
         [CSRF_HEADER_NAME]: csrfToken,
       },
       body: "{not valid json",
@@ -130,6 +132,7 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Origin: baseUrl,
         [CSRF_HEADER_NAME]: csrfToken,
       },
       body: JSON.stringify({
@@ -152,6 +155,7 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Origin: baseUrl,
         [CSRF_HEADER_NAME]: csrfToken,
       },
       body: JSON.stringify({
@@ -183,6 +187,7 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          Origin: baseUrl,
           [CSRF_HEADER_NAME]: csrfToken,
         },
         body: JSON.stringify({ tool, arguments: args }),
@@ -196,6 +201,7 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          Origin: baseUrl,
           [CSRF_HEADER_NAME]: csrfToken,
         },
         body: JSON.stringify({
@@ -325,6 +331,7 @@ test("UI server rejects cross-origin, text/plain, invalid Host, and missing/bad 
         endpoint,
         {
           Host: `evil.example:${addr.port}`,
+          Origin: baseUrl,
           "Content-Type": "application/json",
           [CSRF_HEADER_NAME]: csrfToken,
           "Content-Length": String(Buffer.byteLength(body)),
@@ -332,6 +339,17 @@ test("UI server rejects cross-origin, text/plain, invalid Host, and missing/bad 
         body,
       );
       assert.equal(forgedHostRes.statusCode, 403, `Expected 403 for forged Host on ${endpoint}`);
+
+      // 7. Missing Origin header
+      const missingOriginRes = await fetch(`${baseUrl}${endpoint}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [CSRF_HEADER_NAME]: csrfToken,
+        },
+        body,
+      });
+      assert.equal(missingOriginRes.status, 403, `Expected 403 for missing Origin on ${endpoint}`);
     }
 
     assert.equal(backendInvoked, false, "Rejected requests must not invoke any tool");
@@ -373,6 +391,7 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
 
     const authHeaders = {
       "Content-Type": "application/json",
+      Origin: baseUrl,
       [CSRF_HEADER_NAME]: csrfToken,
     };
 
@@ -503,6 +522,7 @@ test("UI server rejects oversized JSON payloads with HTTP 413", async () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Origin: baseUrl,
         [CSRF_HEADER_NAME]: csrfToken,
       },
       body: oversizedBody,
@@ -513,6 +533,7 @@ test("UI server rejects oversized JSON payloads with HTTP 413", async () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Origin: baseUrl,
         [CSRF_HEADER_NAME]: csrfToken,
       },
       body: oversizedBody,

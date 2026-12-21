@@ -1,14 +1,26 @@
 import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { runForgePipeline } from "./forge.ts";
-import { assertPathWithinBase } from "./paths.ts";
+import { defaultApprovalStore, normalizeAllowlist } from "./approval.ts";
+import {
+  computeVerifyMetric,
+  findSectorBlueprint,
+  resolveSanitizedBrand,
+  runAssembleLoop,
+  runContainerizeLoop,
+  runDiscoverLoop,
+  runForgePipeline,
+} from "./forge.ts";
+import { assertPathWithinBase, resolveRealPath } from "./paths.ts";
 import { probeMeshNode, runMeshWorkflow } from "../mcp/orchestrator.ts";
 import type {
+  ApprovalPlanBinding,
   CoreToolDefinition,
   DoctorCheck,
   DoctorReport,
   MeshNodeReport,
   MeshOrchestrationStep,
+  MeshReport,
+  SecretScanReport,
   ToolContext,
   ToolExecutionResult,
 } from "../types.ts";
@@ -499,7 +511,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_verify",
     cliCommand: "verify",
     description:
-      "Run super_doctor, super_secret_scan, and super_mesh together on a target repo or forged product.",
+      "Run super_doctor, super_secret_scan, and super_mesh together on a target repo or forged product with a numeric verification metric.",
     inputSchema: {
       type: "object",
       properties: {
@@ -515,31 +527,423 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const [doctor, secretScan, mesh] = await Promise.all([
-        executeCoreTool("super_doctor", { path: targetDir }, ctx),
-        executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
-        executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
-      ]);
-
-      const allPassed = doctor.ok && secretScan.ok && mesh.ok;
-      return {
-        ok: allPassed,
-        summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: ${doctor.summary} | ${secretScan.summary} | ${mesh.summary}`,
-        data: {
-          targetDir,
-          doctor: doctor.data,
-          secretScan: secretScan.data,
-          mesh: mesh.data,
+      return runVerifyLoopTool(args, ctx);
+    },
+  },
+  {
+    name: "super_forge_discover",
+    cliCommand: "forge-discover",
+    mutating: true,
+    description:
+      "Loop 1 (Discovery): Search permissive GitHub repos and fork allowlisted targets with two-phase approval and numeric evaluation metric.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sector: {
+          type: "string",
+          enum: ["retail", "healthcare", "realestate", "coaching", "enterprise"],
+          description: "Target sector blueprint: retail | healthcare | realestate | coaching | enterprise.",
         },
-      };
+        query: {
+          type: "string",
+          description: "Optional GitHub search query override.",
+        },
+        path: {
+          type: "string",
+          description: "Optional super-oss organization root directory.",
+        },
+        allowlist: {
+          type: "array",
+          items: { type: "string" },
+          description: "Explicit list of allowed 'owner/repo' repositories authorized for gh repo fork.",
+        },
+        execute: {
+          type: "boolean",
+          description: "When true, run live gh search and fork allowlisted repos (requires valid approvalToken).",
+        },
+        approvalToken: {
+          type: "string",
+          description: "Single-use approval token issued by Phase 1 dry-run (expires within 10 minutes).",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      const prepared = await prepareForgeArgs("super_forge_discover", args, ctx);
+      if (!prepared.ok) {
+        return prepared.result;
+      }
+      const { orgRoot, realOrgRoot, allowedBase, blueprint, brandName, allowlist, requestedExecute, binding } =
+        prepared.value;
+      const store = ctx.approvalStore ?? defaultApprovalStore;
+
+      if (requestedExecute) {
+        const consumed = store.consume(
+          typeof args.approvalToken === "string" ? args.approvalToken : undefined,
+          binding,
+        );
+        if (!consumed.ok) {
+          return {
+            ok: false,
+            summary: `Approval error (${consumed.code}): ${consumed.error}`,
+            data: {
+              loop: "discover",
+              mode: "blocked",
+              errorCode: consumed.code,
+              error: consumed.error,
+              metric: {
+                name: "allowlisted_fork_rate",
+                value: 0,
+                unit: "percent",
+                passed: false,
+                threshold: 100,
+                detail: consumed.error,
+              },
+            },
+          };
+        }
+        if (allowlist.length === 0) {
+          const message =
+            "Repository allowlist is required before running gh repo fork. Pass allowlist: ['owner/repo'].";
+          return {
+            ok: false,
+            summary: `Allowlist error: ${message}`,
+            data: {
+              loop: "discover",
+              mode: "blocked",
+              errorCode: "ALLOWLIST_REQUIRED",
+              error: message,
+              metric: {
+                name: "allowlisted_fork_rate",
+                value: 0,
+                unit: "percent",
+                passed: false,
+                threshold: 100,
+                detail: message,
+              },
+            },
+          };
+        }
+      }
+
+      try {
+        const report = await runDiscoverLoop(
+          {
+            sector: blueprint.id,
+            query: typeof args.query === "string" ? args.query : undefined,
+            brand: brandName,
+            orgRoot,
+            workspaceRoot: allowedBase,
+            allowlist,
+            execute: requestedExecute,
+          },
+          ctx.commandRunner,
+        );
+
+        const approval = requestedExecute
+          ? undefined
+          : store.issue({ ...binding, orgRoot: realOrgRoot });
+
+        return {
+          ok: report.ok,
+          summary: `Forge Discover [${report.mode}] (${blueprint.id}) — ${report.metric.name}: ${report.metric.value}${report.metric.unit === "percent" ? "%" : ""}`,
+          data: {
+            ...report,
+            ...(approval ? { approval } : {}),
+          },
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Forge Discover [failed] (${blueprint.id}) -> ${message}`,
+          data: {
+            loop: "discover",
+            mode: requestedExecute ? "executed" : "dry-run",
+            error: message,
+            metric: {
+              name: "allowlisted_fork_rate",
+              value: 0,
+              unit: "percent",
+              passed: false,
+              threshold: 100,
+              detail: message,
+            },
+          },
+        };
+      }
+    },
+  },
+  {
+    name: "super_forge_assemble",
+    cliCommand: "forge-assemble",
+    mutating: true,
+    description:
+      "Loop 2 (Assembly): Check repostitch CLI availability or run real repostitch assembly with two-phase approval and numeric metric.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sector: {
+          type: "string",
+          enum: ["retail", "healthcare", "realestate", "coaching", "enterprise"],
+          description: "Target sector blueprint: retail | healthcare | realestate | coaching | enterprise.",
+        },
+        brand: {
+          type: "string",
+          description: "White-label brand name for generated product configs.",
+        },
+        out: {
+          type: "string",
+          description: "Contained output directory for assembled product files.",
+        },
+        path: {
+          type: "string",
+          description: "Optional super-oss organization root directory.",
+        },
+        execute: {
+          type: "boolean",
+          description: "When true, invoke repostitch CLI into outDir (requires valid approvalToken).",
+        },
+        approvalToken: {
+          type: "string",
+          description: "Single-use approval token issued by Phase 1 dry-run (expires within 10 minutes).",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      const prepared = await prepareForgeArgs("super_forge_assemble", args, ctx);
+      if (!prepared.ok) {
+        return prepared.result;
+      }
+      const { orgRoot, realOrgRoot, allowedBase, validatedOutDir, blueprint, brandName, requestedExecute, binding } =
+        prepared.value;
+      const store = ctx.approvalStore ?? defaultApprovalStore;
+
+      if (requestedExecute) {
+        const consumed = store.consume(
+          typeof args.approvalToken === "string" ? args.approvalToken : undefined,
+          binding,
+        );
+        if (!consumed.ok) {
+          return {
+            ok: false,
+            summary: `Approval error (${consumed.code}): ${consumed.error}`,
+            data: {
+              loop: "assemble",
+              mode: "blocked",
+              errorCode: consumed.code,
+              error: consumed.error,
+              metric: {
+                name: "assembly_readiness_score",
+                value: 0,
+                unit: "percent",
+                passed: false,
+                threshold: 100,
+                detail: consumed.error,
+              },
+            },
+          };
+        }
+      }
+
+      try {
+        const report = await runAssembleLoop(
+          {
+            sector: blueprint.id,
+            brand: brandName,
+            outDir: validatedOutDir,
+            orgRoot,
+            workspaceRoot: allowedBase,
+            execute: requestedExecute,
+          },
+          ctx.commandRunner,
+        );
+
+        const approval = requestedExecute
+          ? undefined
+          : store.issue({ ...binding, orgRoot: realOrgRoot });
+
+        return {
+          ok: report.ok,
+          summary: `Forge Assemble [${report.mode}] (${blueprint.id}) — ${report.metric.name}: ${report.metric.value}%`,
+          data: {
+            ...report,
+            ...(approval ? { approval } : {}),
+          },
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Forge Assemble [failed] (${blueprint.id}) -> ${message}`,
+          data: {
+            loop: "assemble",
+            mode: requestedExecute ? "executed" : "dry-run",
+            error: message,
+            metric: {
+              name: "assembly_readiness_score",
+              value: 0,
+              unit: "percent",
+              passed: false,
+              threshold: 100,
+              detail: message,
+            },
+          },
+        };
+      }
+    },
+  },
+  {
+    name: "super_forge_containerize",
+    cliCommand: "forge-containerize",
+    mutating: true,
+    description:
+      "Loop 3 (Containerization): Generate devstack-box container pack into a contained outDir with two-phase approval and numeric metric.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sector: {
+          type: "string",
+          enum: ["retail", "healthcare", "realestate", "coaching", "enterprise"],
+          description: "Target sector blueprint: retail | healthcare | realestate | coaching | enterprise.",
+        },
+        brand: {
+          type: "string",
+          description: "White-label brand name for generated container configs.",
+        },
+        out: {
+          type: "string",
+          description: "Contained output directory for generated container files.",
+        },
+        path: {
+          type: "string",
+          description: "Optional super-oss organization root directory.",
+        },
+        execute: {
+          type: "boolean",
+          description: "When true, run devstack-box generation into outDir (requires valid approvalToken).",
+        },
+        approvalToken: {
+          type: "string",
+          description: "Single-use approval token issued by Phase 1 dry-run (expires within 10 minutes).",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      const prepared = await prepareForgeArgs("super_forge_containerize", args, ctx);
+      if (!prepared.ok) {
+        return prepared.result;
+      }
+      const { orgRoot, realOrgRoot, allowedBase, validatedOutDir, blueprint, brandName, requestedExecute, binding } =
+        prepared.value;
+      const store = ctx.approvalStore ?? defaultApprovalStore;
+
+      if (requestedExecute) {
+        const consumed = store.consume(
+          typeof args.approvalToken === "string" ? args.approvalToken : undefined,
+          binding,
+        );
+        if (!consumed.ok) {
+          return {
+            ok: false,
+            summary: `Approval error (${consumed.code}): ${consumed.error}`,
+            data: {
+              loop: "containerize",
+              mode: "blocked",
+              errorCode: consumed.code,
+              error: consumed.error,
+              metric: {
+                name: "container_readiness_score",
+                value: 0,
+                unit: "percent",
+                passed: false,
+                threshold: 100,
+                detail: consumed.error,
+              },
+            },
+          };
+        }
+      }
+
+      try {
+        const report = await runContainerizeLoop(
+          {
+            sector: blueprint.id,
+            brand: brandName,
+            outDir: validatedOutDir,
+            orgRoot,
+            workspaceRoot: allowedBase,
+            execute: requestedExecute,
+          },
+          ctx.commandRunner,
+        );
+
+        const approval = requestedExecute
+          ? undefined
+          : store.issue({ ...binding, orgRoot: realOrgRoot });
+
+        return {
+          ok: report.ok,
+          summary: `Forge Containerize [${report.mode}] (${blueprint.id}) — ${report.metric.name}: ${report.metric.value}%`,
+          data: {
+            ...report,
+            ...(approval ? { approval } : {}),
+          },
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Forge Containerize [failed] (${blueprint.id}) -> ${message}`,
+          data: {
+            loop: "containerize",
+            mode: requestedExecute ? "executed" : "dry-run",
+            error: message,
+            metric: {
+              name: "container_readiness_score",
+              value: 0,
+              unit: "percent",
+              passed: false,
+              threshold: 100,
+              detail: message,
+            },
+          },
+        };
+      }
+    },
+  },
+  {
+    name: "super_forge_verify",
+    cliCommand: "forge-verify",
+    mutating: false,
+    description:
+      "Loop 4 (Verification): Run Manifesto doctor, secret scan, and Neural Mesh verification with a numeric evaluation metric.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Target repository or forged product directory to verify.",
+        },
+        orgRoot: {
+          type: "string",
+          description: "Optional super-oss organization root for mesh verification.",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      return runVerifyLoopTool(args, ctx);
     },
   },
   {
     name: "super_forge",
     cliCommand: "forge",
+    mutating: true,
     description:
-      "Run the 4-stage SuperProduct Factory pipeline: (1) gh search MIT/Apache + hypergit fork, (2) repostitch assembly, (3) devstack-box containerize, (4) doctor/scan/mesh verify.",
+      "Orchestrate the 4 guarded SuperProduct loops (discover, assemble, containerize, verify) with per-loop numeric metrics and two-phase approval tokens.",
     inputSchema: {
       type: "object",
       properties: {
@@ -558,73 +962,80 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         },
         out: {
           type: "string",
-          description: "Output directory for forged product assembly and container files.",
+          description: "Contained output directory for forged product assembly and container files.",
         },
         path: {
           type: "string",
           description: "Optional super-oss organization root directory.",
         },
+        allowlist: {
+          type: "array",
+          items: { type: "string" },
+          description: "Explicit list of allowed 'owner/repo' repositories authorized for gh repo fork.",
+        },
         execute: {
           type: "boolean",
-          description: "When true, execute gh search/fork and devstack-box generation; otherwise return dry-run plan.",
+          description:
+            "When true, execute mutations using a single-use approvalToken from Phase 1 dry-run; otherwise return dry-run plan and approval token.",
+        },
+        approvalToken: {
+          type: "string",
+          description: "Single-use approval token issued by Phase 1 dry-run (expires within 10 minutes).",
         },
       },
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const allowedBase = ctx.allowedBaseDir ? resolve(ctx.allowedBaseDir) : resolve(ctx.cwd);
-      const hasExplicitPath = typeof args.path === "string" && args.path.trim().length > 0;
-      const hasExplicitOut = typeof args.out === "string" && args.out.trim().length > 0;
+      const prepared = await prepareForgeArgs("super_forge", args, ctx);
+      if (!prepared.ok) {
+        return prepared.result;
+      }
+      const {
+        orgRoot,
+        realOrgRoot,
+        allowedBase,
+        activeRepoRoot,
+        activeIsRepo,
+        validatedOutDir,
+        blueprint,
+        brandName,
+        allowlist,
+        requestedExecute,
+        binding,
+      } = prepared.value;
 
-      let candidateOrg: string;
-      let validatedOutDir: string | undefined;
-      try {
-        candidateOrg = hasExplicitPath
-          ? await assertPathWithinBase(args.path as string, ctx.cwd, allowedBase, "path")
-          : resolve(ctx.cwd);
-        if (hasExplicitOut) {
-          validatedOutDir = await assertPathWithinBase(args.out as string, ctx.cwd, allowedBase, "out");
+      const store = ctx.approvalStore ?? defaultApprovalStore;
+
+      if (requestedExecute) {
+        const consumed = store.consume(
+          typeof args.approvalToken === "string" ? args.approvalToken : undefined,
+          binding,
+        );
+        if (!consumed.ok) {
+          return {
+            ok: false,
+            summary: `Approval error (${consumed.code}): ${consumed.error}`,
+            data: {
+              mode: "blocked",
+              sector: blueprint.id,
+              errorCode: consumed.code,
+              error: consumed.error,
+            },
+          };
         }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return {
-          ok: false,
-          summary: `Validation error: ${message}`,
-          data: { error: message },
-        };
       }
-
-      const activeRepoRoot = await resolveActiveRepoRoot(ctx.cwd);
-      const activeIsRepo = await isRepositoryRoot(activeRepoRoot);
-
-      let orgRoot = candidateOrg;
-      if (await pathExists(resolve(candidateOrg, "super-oss", "devstack-box"))) {
-        orgRoot = resolve(candidateOrg, "super-oss");
-      } else if (await pathExists(resolve(candidateOrg, "devstack-box"))) {
-        orgRoot = candidateOrg;
-      } else if (await hasKnownOrgRepoChildren(candidateOrg)) {
-        orgRoot = candidateOrg;
-      } else if (
-        !hasExplicitPath &&
-        dirname(candidateOrg) !== candidateOrg &&
-        (await hasSiblingOrgNodes(dirname(candidateOrg), basename(candidateOrg)))
-      ) {
-        orgRoot = dirname(candidateOrg);
-      } else if (!hasExplicitPath && activeIsRepo) {
-        orgRoot = activeRepoRoot;
-      }
-
-      const requestedExecute = Boolean(args.execute);
 
       let forgeReport: Awaited<ReturnType<typeof runForgePipeline>>;
       try {
         forgeReport = await runForgePipeline(
           {
-            sector: typeof args.sector === "string" ? args.sector : undefined,
+            sector: blueprint.id,
             query: typeof args.query === "string" ? args.query : undefined,
-            brand: typeof args.brand === "string" ? args.brand : undefined,
+            brand: brandName,
             outDir: validatedOutDir,
             orgRoot,
+            workspaceRoot: allowedBase,
+            allowlist,
             execute: requestedExecute,
           },
           ctx.commandRunner,
@@ -633,10 +1044,10 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         const message = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
-          summary: `Forge [failed] (${typeof args.sector === "string" ? args.sector : "retail"}) -> ${message}`,
+          summary: `Forge [failed] (${blueprint.id}) -> ${message}`,
           data: {
             mode: requestedExecute ? "executed" : "dry-run",
-            sector: typeof args.sector === "string" ? args.sector : "retail",
+            sector: blueprint.id,
             error: message,
           },
         };
@@ -654,33 +1065,191 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           : defaultVerifyTarget;
 
       const verify = await executeCoreTool(
-        "super_verify",
+        "super_forge_verify",
         { path: verifyTarget, orgRoot },
         ctx,
       );
+      const verifyData = verify.data as {
+        loop?: "verify";
+        ok?: boolean;
+        targetDir: string;
+        doctor: DoctorReport;
+        secretScan: SecretScanReport;
+        mesh: MeshReport;
+        metric: { name: string; value: number; unit: string; passed: boolean; threshold?: number; detail?: string };
+      };
 
-      const discoverOk = forgeReport.stages.discoverAndFork.forkTargets.every(
-        (target) =>
-          !target.status.startsWith("skipped:") && !target.status.startsWith("failed"),
-      );
-      const containerizeOk =
-        !requestedExecute ||
-        !validatedOutDir ||
-        (forgeReport.stages.containerize.executed &&
-          Boolean(forgeReport.stages.stitchAssembly.writtenManifest));
+      const discoverOk = forgeReport.loops.discover.ok;
+      const containerizeOk = forgeReport.loops.containerize.ok;
       const overallOk = discoverOk && containerizeOk && verify.ok;
+
+      const approval = requestedExecute
+        ? undefined
+        : store.issue({ ...binding, orgRoot: realOrgRoot });
 
       return {
         ok: overallOk,
         summary: `Forge [${forgeReport.mode}] (${forgeReport.sector.id}) -> ${verify.summary}`,
         data: {
           ...forgeReport,
+          loops: {
+            discover: forgeReport.loops.discover,
+            assemble: forgeReport.loops.assemble,
+            containerize: forgeReport.loops.containerize,
+            verify: verifyData,
+          },
+          metrics: {
+            discover: forgeReport.loops.discover.metric,
+            assemble: forgeReport.loops.assemble.metric,
+            containerize: forgeReport.loops.containerize.metric,
+            verify: verifyData.metric,
+          },
           verification: verify.data,
+          ...(approval ? { approval } : {}),
         },
       };
     },
   },
 ];
+
+async function runVerifyLoopTool(
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<ToolExecutionResult> {
+  const targetDir = resolveTargetDir(args.path, ctx.cwd);
+  const [doctor, secretScan, mesh] = await Promise.all([
+    executeCoreTool("super_doctor", { path: targetDir }, ctx),
+    executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
+    executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
+  ]);
+
+  const doctorReport = doctor.data as DoctorReport;
+  const secretScanReport = secretScan.data as SecretScanReport;
+  const meshReport = mesh.data as MeshReport;
+  const metric = computeVerifyMetric(doctorReport, secretScanReport, meshReport, mesh.ok);
+  const allPassed = doctor.ok && secretScan.ok && mesh.ok;
+
+  return {
+    ok: allPassed,
+    summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: [${metric.value}%] ${doctor.summary} | ${secretScan.summary} | ${mesh.summary}`,
+    data: {
+      loop: "verify" as const,
+      ok: allPassed,
+      targetDir,
+      doctor: doctorReport,
+      secretScan: secretScanReport,
+      mesh: meshReport,
+      metric,
+    },
+  };
+}
+
+async function prepareForgeArgs(
+  action: string,
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<
+  | {
+      ok: true;
+      value: {
+        orgRoot: string;
+        realOrgRoot: string;
+        allowedBase: string;
+        activeRepoRoot: string;
+        activeIsRepo: boolean;
+        validatedOutDir: string | undefined;
+        blueprint: ReturnType<typeof findSectorBlueprint>;
+        brandName: string;
+        allowlist: string[];
+        requestedExecute: boolean;
+        binding: ApprovalPlanBinding;
+      };
+    }
+  | { ok: false; result: ToolExecutionResult }
+> {
+  const allowedBase = ctx.allowedBaseDir ? resolve(ctx.allowedBaseDir) : resolve(ctx.cwd);
+  const hasExplicitPath = typeof args.path === "string" && args.path.trim().length > 0;
+  const hasExplicitOut = typeof args.out === "string" && args.out.trim().length > 0;
+
+  let candidateOrg: string;
+  let validatedOutDir: string | undefined;
+  let blueprint: ReturnType<typeof findSectorBlueprint>;
+  let allowlist: string[];
+
+  try {
+    candidateOrg = hasExplicitPath
+      ? await assertPathWithinBase(args.path as string, ctx.cwd, allowedBase, "path")
+      : resolve(ctx.cwd);
+    if (hasExplicitOut) {
+      validatedOutDir = await assertPathWithinBase(args.out as string, ctx.cwd, allowedBase, "out");
+    }
+    blueprint = findSectorBlueprint(typeof args.sector === "string" ? args.sector : undefined);
+    allowlist = normalizeAllowlist(args.allowlist);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        summary: `Validation error: ${message}`,
+        data: { error: message },
+      },
+    };
+  }
+
+  const activeRepoRoot = await resolveActiveRepoRoot(ctx.cwd);
+  const activeIsRepo = await isRepositoryRoot(activeRepoRoot);
+
+  let orgRoot = candidateOrg;
+  if (await pathExists(resolve(candidateOrg, "super-oss", "devstack-box"))) {
+    orgRoot = resolve(candidateOrg, "super-oss");
+  } else if (await pathExists(resolve(candidateOrg, "devstack-box"))) {
+    orgRoot = candidateOrg;
+  } else if (await hasKnownOrgRepoChildren(candidateOrg)) {
+    orgRoot = candidateOrg;
+  } else if (
+    !hasExplicitPath &&
+    dirname(candidateOrg) !== candidateOrg &&
+    (await hasSiblingOrgNodes(dirname(candidateOrg), basename(candidateOrg)))
+  ) {
+    orgRoot = dirname(candidateOrg);
+  } else if (!hasExplicitPath && activeIsRepo) {
+    orgRoot = activeRepoRoot;
+  }
+
+  const realOrgRoot = await resolveRealPath(orgRoot);
+  const brandName = resolveSanitizedBrand(
+    blueprint,
+    typeof args.brand === "string" ? args.brand : undefined,
+  );
+  const requestedExecute = Boolean(args.execute);
+
+  const binding: ApprovalPlanBinding = {
+    action,
+    targetRepos: allowlist,
+    outDir: validatedOutDir ?? null,
+    orgRoot: realOrgRoot,
+    sector: blueprint.id,
+    brand: brandName,
+  };
+
+  return {
+    ok: true,
+    value: {
+      orgRoot,
+      realOrgRoot,
+      allowedBase,
+      activeRepoRoot,
+      activeIsRepo,
+      validatedOutDir,
+      blueprint,
+      brandName,
+      allowlist,
+      requestedExecute,
+      binding,
+    },
+  };
+}
 
 export function findToolByName(name: string): CoreToolDefinition | undefined {
   return CORE_TOOLS.find((tool) => tool.name === name);
@@ -688,6 +1257,11 @@ export function findToolByName(name: string): CoreToolDefinition | undefined {
 
 export function findToolByCliCommand(command: string): CoreToolDefinition | undefined {
   return CORE_TOOLS.find((tool) => tool.cliCommand === command);
+}
+
+export function isMutatingToolCall(name: string, args: Record<string, unknown>): boolean {
+  const tool = findToolByName(name);
+  return Boolean(tool?.mutating && args.execute === true);
 }
 
 export async function executeCoreTool(

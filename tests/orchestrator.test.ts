@@ -34,10 +34,12 @@ function makeCtx(cwd = resolve(import.meta.dirname, "..")) {
 test("super_mesh refuses to mark repostitch mcpReady from bin/repostitch.mjs alone and distinguishes live probe readiness", async () => {
   const tempOrg = await mkdtemp(join(tmpdir(), "super-cli-mesh-probe-"));
   try {
-    // Seed a repostitch dir with ONLY bin/repostitch.mjs (no bin/repostitch-mcp.mjs)
+    // Seed a repostitch dir with bin/repostitch.mjs and src/services/containerBundler.ts (no bin/repostitch-mcp.mjs)
     const repostitchDir = join(tempOrg, "repostitch");
     await mkdir(join(repostitchDir, "bin"), { recursive: true });
+    await mkdir(join(repostitchDir, "src", "services"), { recursive: true });
     await writeFile(join(repostitchDir, "bin", "repostitch.mjs"), "// cli only\n", "utf8");
+    await writeFile(join(repostitchDir, "src", "services", "containerBundler.ts"), "// bundler only\n", "utf8");
 
     // Seed a devstack-box dir with a broken stub src/mcp.js (file exists, but live probe must fail)
     const devstackDir = join(tempOrg, "devstack-box");

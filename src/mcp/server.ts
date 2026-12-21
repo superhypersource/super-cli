@@ -14,8 +14,9 @@ import {
   type JSONRPCMessage,
 } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { defaultApprovalStore } from "../core/approval.ts";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
-import { CORE_TOOLS, executeCoreTool, findToolByName } from "../core/tools.ts";
+import { CORE_TOOLS, executeCoreTool, findToolByName, isMutatingToolCall } from "../core/tools.ts";
 import type {
   JsonRpcId,
   JsonRpcResponse,
@@ -304,6 +305,36 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
 
     if (signal?.aborted) {
       throw new Error("Request cancelled");
+    }
+
+    if (isMutatingToolCall(toolName, toolArgs)) {
+      const store = toolCtx.approvalStore ?? defaultApprovalStore;
+      const token = typeof toolArgs.approvalToken === "string" ? toolArgs.approvalToken : undefined;
+      const check = store.peek(token);
+      if (!check.ok) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify(
+                {
+                  ok: false,
+                  summary: `MCP approval gate blocked ${toolName} (${check.code}): ${check.error}`,
+                  data: {
+                    mode: "blocked",
+                    tool: toolName,
+                    errorCode: check.code,
+                    error: check.error,
+                  },
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+          isError: true,
+        };
+      }
     }
 
     emitProgress({ progress: 0, total: 2, message: `Starting ${toolName}` });

@@ -49,6 +49,9 @@ function getExpectedLoopbackHost(server: Server): string | null {
   if (!addr || typeof addr !== "object") {
     return null;
   }
+  if (addr.address !== "127.0.0.1" && addr.address !== "::1") {
+    return null;
+  }
   const host = addr.family === "IPv6" ? `[${addr.address}]` : addr.address;
   return `${host}:${addr.port}`.toLowerCase();
 }
@@ -87,13 +90,11 @@ function validateApiRequest(
   }
 
   const originHeader = req.headers.origin;
-  if (originHeader !== undefined) {
-    if (
-      typeof originHeader !== "string" ||
-      originHeader.trim().toLowerCase() !== `http://${expectedHost}`
-    ) {
-      return "Forbidden: invalid Origin header";
-    }
+  if (
+    typeof originHeader !== "string" ||
+    originHeader.trim().toLowerCase() !== `http://${expectedHost}`
+  ) {
+    return "Forbidden: missing or invalid Origin header";
   }
 
   if (!isJsonContentType(req.headers["content-type"])) {

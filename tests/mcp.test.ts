@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { ApprovalTokenStore } from "../src/core/approval.ts";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
 import { handleMcpMessage, MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 
@@ -382,4 +383,100 @@ test("MCP stdio conformance: initialize, ping, malformed frames, invalid args, m
   assert.equal((responses[8].result as { isError: boolean }).isError, false);
   assert.equal(responses[9].id, 11);
   assert.equal((responses[9].result as { isError: boolean }).isError, false);
+});
+
+test("MCP handleMcpMessage requires approvalToken before running mutating forge tools", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-mcp-approval-"));
+  try {
+    const cliDir = join(orgRoot, "super-cli");
+    await seedRepoFixture(cliDir, { mcpEntry: "src/mcp/server.ts" });
+
+    let runnerCalled = false;
+    const approvalStore = new ApprovalTokenStore();
+    const ctx = {
+      cwd: cliDir,
+      allowedBaseDir: orgRoot,
+      approvalStore,
+      backend: createRuntimeBackend(),
+      commandRunner: async (cmd: string, args: string[]) => {
+        runnerCalled = true;
+        if (cmd === "gh" && args[0] === "search") {
+          return {
+            stdout: JSON.stringify([{ fullName: "open/mcp-mit", license: { spdx_id: "MIT" } }]),
+            stderr: "",
+          };
+        }
+        return { stdout: "", stderr: "" };
+      },
+    };
+
+    // 1. Mutating call without approvalToken is blocked by MCP gate with zero commandRunner calls
+    const blockedRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: "mcp-block-1",
+        method: "tools/call",
+        params: {
+          name: "super_forge_discover",
+          arguments: { sector: "retail", allowlist: ["open/mcp-mit"], execute: true },
+        },
+      },
+      ctx,
+    );
+    assert.ok(blockedRes && blockedRes.result);
+    const blockedData = blockedRes.result as { isError: boolean; content: Array<{ text: string }> };
+    assert.equal(blockedData.isError, true);
+    const blockedPayload = JSON.parse(blockedData.content[0].text) as {
+      ok: boolean;
+      data: { errorCode: string };
+    };
+    assert.equal(blockedPayload.ok, false);
+    assert.equal(blockedPayload.data.errorCode, "APPROVAL_REQUIRED");
+    assert.equal(runnerCalled, false);
+
+    // 2. Phase 1 dry-run via MCP issues approval token
+    const planRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: "mcp-plan-1",
+        method: "tools/call",
+        params: {
+          name: "super_forge_discover",
+          arguments: { sector: "retail", allowlist: ["open/mcp-mit"], execute: false },
+        },
+      },
+      ctx,
+    );
+    assert.ok(planRes && planRes.result);
+    const planData = planRes.result as { isError: boolean; content: Array<{ text: string }> };
+    assert.equal(planData.isError, false);
+    const planPayload = JSON.parse(planData.content[0].text) as {
+      data: { approval: { token: string } };
+    };
+
+    // 3. Phase 2 execute via MCP with valid approvalToken succeeds
+    const execRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: "mcp-exec-1",
+        method: "tools/call",
+        params: {
+          name: "super_forge_discover",
+          arguments: {
+            sector: "retail",
+            allowlist: ["open/mcp-mit"],
+            execute: true,
+            approvalToken: planPayload.data.approval.token,
+          },
+        },
+      },
+      ctx,
+    );
+    assert.ok(execRes && execRes.result);
+    const execData = execRes.result as { isError: boolean; content: Array<{ text: string }> };
+    assert.equal(execData.isError, false);
+    assert.equal(runnerCalled, true);
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
 });
