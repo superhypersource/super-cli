@@ -115,6 +115,31 @@ export function findSectorBlueprint(sector?: string): SectorBlueprint {
   return blueprint;
 }
 
+export const REPO_SLUG_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const CONTROL_CHARS_PATTERN = /[\x00-\x1f\x7f]/;
+
+export function validateSearchQuery(rawQuery: string): string {
+  if (CONTROL_CHARS_PATTERN.test(rawQuery)) {
+    throw new Error("Invalid forge search query: control characters are not allowed.");
+  }
+  const trimmed = rawQuery.trim();
+  if (trimmed.length === 0) {
+    throw new Error("Invalid forge search query: query must not be empty.");
+  }
+  if (trimmed.startsWith("-")) {
+    throw new Error('Invalid forge search query: query must not start with "-".');
+  }
+  return trimmed;
+}
+
+export function isValidRepoSlug(fullName: unknown): fullName is string {
+  if (typeof fullName !== "string") return false;
+  if (fullName.startsWith("-")) return false;
+  if (!REPO_SLUG_PATTERN.test(fullName)) return false;
+  const [owner, repo] = fullName.split("/");
+  return owner !== "." && owner !== ".." && repo !== "." && repo !== "..";
+}
+
 export function filterPermissiveRepos(repos: CandidateRepo[]): CandidateRepo[] {
   return repos.filter((repo) => {
     const spdx =
@@ -152,7 +177,7 @@ export async function runForgePipeline(
   };
 }> {
   const blueprint = findSectorBlueprint(input.sector);
-  const query = (input.query || blueprint.searchQuery).trim();
+  const query = validateSearchQuery(input.query !== undefined ? input.query : blueprint.searchQuery);
   const brandName = sanitizeEnvValue(input.brand || `${blueprint.id}-studio`).trim() || `${blueprint.id}-studio`;
   const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
   const execute = Boolean(input.execute);
@@ -180,9 +205,11 @@ export async function runForgePipeline(
   if (execute) {
     const searchRes = await runner("gh", searchArgs, input.orgRoot);
     const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
-    const safeRepos = filterPermissiveRepos(rawList).slice(0, 2);
+    const safeRepos = filterPermissiveRepos(rawList)
+      .filter((repo) => isValidRepoSlug(repo.fullName))
+      .slice(0, 2);
     for (const candidate of safeRepos) {
-      const forkArgs = ["repo", "fork", candidate.fullName, "--org", "superhypersource", "--clone=false"];
+      const forkArgs = ["repo", "fork", "--org", "superhypersource", "--clone=false", "--", candidate.fullName];
       await runner("gh", forkArgs, input.orgRoot);
       forkTargets.push({
         repo: candidate.fullName,
@@ -193,7 +220,7 @@ export async function runForgePipeline(
   } else {
     forkTargets.push({
       repo: "<discovered-mit-or-apache-repo>",
-      forkCommand: "gh repo fork <owner/repo> --org superhypersource --clone=false",
+      forkCommand: "gh repo fork --org superhypersource --clone=false -- <owner/repo>",
       status: "planned (pass --execute to run gh search + fork)",
     });
   }
