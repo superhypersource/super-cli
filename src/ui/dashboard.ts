@@ -293,7 +293,7 @@ export function renderMissionControlHtml(
     "{{STATUS_BADGES}}": buildStatusBadges(isDemo),
     "{{WORKSPACE}}": safeWorkspace,
     "{{BACKEND_LABEL}}": isDemo ? "pages-demo" : "phase1-ts",
-    "{{MODE_BOOT_SCRIPT}}": modeBootScript,
-    "{{APP_SCRIPT}}": MISSION_CONTROL_SCRIPT,
+    "/* {{MODE_BOOT_SCRIPT}} */": modeBootScript,
+    "/* {{APP_SCRIPT}} */": MISSION_CONTROL_SCRIPT,
   });
 }

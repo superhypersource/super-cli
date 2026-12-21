@@ -539,7 +539,8 @@ test("Mission Control uses vendored tokens and extracted assets with zero inline
   const liveHtml = renderMissionControlHtml("superhypersource/super-cli", { mode: "live" });
   assert.ok(liveHtml.includes("--shs-color-surface-void"));
   assert.ok(liveHtml.includes(":focus-visible"));
-  assert.equal(/fonts\.googleapis\.com/i.test(liveHtml), false);
+  assert.equal(/<link\b[^>]*rel=["']stylesheet["']/i.test(liveHtml), false);
+  assert.equal(liveHtml.toLowerCase().includes("googleapis"), false);
   assert.equal(/\bstyle\s*=/.test(liveHtml), false);
   assert.equal(/outline:\s*none/.test(liveHtml), false);
   assert.equal(/font-size:\s*(?:[0-9]|1[01])(?:\.\d+)?px/.test(liveHtml), false);
