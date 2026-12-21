@@ -246,12 +246,20 @@ test("scanSecrets flags .env files without secret tokens and skips .env.example 
   }
 });
 
-test("invoking src/cli.ts via symlink with --help prints all core commands and exits 0", async () => {
+test("invoking src/cli.ts via symlink with --help prints all core commands and exits 0", async (t) => {
   const tempDir = await mkdtemp(join(tmpdir(), "super-cli-symlink-"));
   try {
     const cliEntry = resolve(import.meta.dirname, "..", "src", "cli.ts");
     const linkPath = join(tempDir, "super");
-    await symlink(cliEntry, linkPath);
+    try {
+      await symlink(cliEntry, linkPath);
+    } catch (err) {
+      if (process.platform === "win32" && (err as NodeJS.ErrnoException).code === "EPERM") {
+        t.skip("Creating symlinks on Windows requires Developer Mode or elevated privileges");
+        return;
+      }
+      throw err;
+    }
 
     const { stdout, stderr } = await execFileAsync(process.execPath, [linkPath, "--help"]);
     assert.equal(stderr, "");
