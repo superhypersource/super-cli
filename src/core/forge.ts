@@ -3,6 +3,7 @@ import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
 import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { isPathWithinBase, resolveRealPath } from "./paths.ts";
+import type { SuperForgeConfig } from "../types.ts";
 
 function sanitizeEnvValue(value: string): string {
   return value.replace(/[\r\n]+/g, "");
@@ -90,6 +91,7 @@ export interface ForgeInput {
   outDir?: string;
   orgRoot: string;
   execute?: boolean;
+  defaults?: SuperForgeConfig;
 }
 
 export interface CommandRunner {
@@ -151,11 +153,13 @@ export async function runForgePipeline(
     };
   };
 }> {
-  const blueprint = findSectorBlueprint(input.sector);
-  const query = (input.query || blueprint.searchQuery).trim();
-  const brandName = sanitizeEnvValue(input.brand || `${blueprint.id}-studio`).trim() || `${blueprint.id}-studio`;
+  const blueprint = findSectorBlueprint(input.sector ?? input.defaults?.sector);
+  const query = (input.query ?? input.defaults?.query ?? blueprint.searchQuery).trim();
+  const brandName =
+    sanitizeEnvValue(input.brand ?? input.defaults?.brand ?? `${blueprint.id}-studio`).trim() ||
+    `${blueprint.id}-studio`;
   const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "forged-app";
-  const execute = Boolean(input.execute);
+  const execute = input.execute ?? input.defaults?.execute ?? false;
 
   const searchArgs = [
     "search",

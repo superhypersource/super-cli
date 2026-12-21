@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadProjectConfig, resolveUiPort } from "./core/config.ts";
 import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
 import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
 import { startMcpStdioServer } from "./mcp/server.ts";
 import { startUiServer } from "./ui/server.ts";
 import type {
   DoctorReport,
+  InitReport,
   MeshReport,
   SecretScanReport,
   ToolContext,
@@ -22,6 +25,8 @@ export interface ParsedCliArgs {
   execute: boolean;
   strict: boolean;
   probe: boolean;
+  dryRun: boolean;
+  force: boolean;
   path?: string;
   port?: number;
   sector?: string;
@@ -45,6 +50,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     execute: false,
     strict: false,
     probe: false,
+    dryRun: false,
+    force: false,
   };
 
   let commandSet = false;
@@ -62,6 +69,10 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.strict = true;
     } else if (token === "--probe") {
       parsed.probe = true;
+    } else if (token === "--dry-run") {
+      parsed.dryRun = true;
+    } else if (token === "--force") {
+      parsed.force = true;
     } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -114,8 +125,10 @@ export function formatHelpText(): string {
     "  ui         Launch the Stitch-designed Mission Control & MCP Inspector web UI",
     "",
     "Options:",
-    "  --path, -p <dir>   Target directory for doctor/scan/ui/mesh/forge",
-    "  --port <port>      Port for `ui` web server (default: 4173)",
+    "  --path, -p <dir>   Target directory for init/doctor/scan/ui/mesh/forge",
+    "  --dry-run          Preview planned files without writing to disk in `init`",
+    "  --force            Overwrite existing scaffolded files in `init`",
+    "  --port <port>      Port for `ui` web server (default: 4173 or super.json ui.port)",
     "  --sector <name>    Sector blueprint for `forge` (retail|healthcare|realestate|coaching|enterprise)",
     "  --query <text>     GitHub search query override for `forge`",
     "  --brand <name>     White-label brand name for `forge`",
@@ -135,6 +148,10 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 
 function isDoctorReport(data: unknown): data is DoctorReport {
   return isObjectRecord(data) && Array.isArray(data.checks);
+}
+
+function isInitReport(data: unknown): data is InitReport {
+  return isObjectRecord(data) && Array.isArray(data.entries) && typeof data.dryRun === "boolean";
 }
 
 function isSecretScanReport(data: unknown): data is SecretScanReport {
@@ -203,7 +220,20 @@ function formatMeshLines(report: MeshReport): string[] {
   return lines;
 }
 
+function formatInitLines(report: InitReport): string[] {
+  return report.entries.map((entry) => {
+    const badge = entry.status.toUpperCase();
+    const detail = entry.reason ? ` (${entry.reason})` : "";
+    return `  [${badge}] ${entry.path}${detail}`;
+  });
+}
+
 export function formatCliResult(toolName: string, result: ToolExecutionResult): string {
+  if (toolName === "super_init" && isInitReport(result.data)) {
+    const lines = [result.summary, ...formatInitLines(result.data)];
+    return lines.join("\n");
+  }
+
   if (toolName === "super_doctor" && isDoctorReport(result.data)) {
     const lines = [result.summary, ...formatDoctorLines(result.data)];
     return lines.join("\n");
@@ -257,8 +287,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 0;
   }
 
+  const resolvedTargetDir = args.path ? resolve(io.cwd, args.path) : io.cwd;
   const ctx: ToolContext = {
-    cwd: args.path ? args.path : io.cwd,
+    cwd: resolvedTargetDir,
     backend: createRuntimeBackend(),
   };
 
@@ -268,7 +299,19 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (args.command === "ui") {
-    const port = args.port ?? 4173;
+    let port: number;
+    try {
+      const { config } = await loadProjectConfig(ctx.cwd);
+      port = resolveUiPort(args.port, config);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (args.json) {
+        io.stdout(JSON.stringify({ ok: false, summary: message, error: message }, null, 2));
+      } else {
+        io.stderr(`Error: ${message}`);
+      }
+      return 1;
+    }
     const server = await startUiServer(ctx, port);
     const addr = server.address();
     const boundPort = typeof addr === "object" && addr ? addr.port : port;
@@ -290,7 +333,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   const toolArgs: Record<string, unknown> = {};
-  if (args.path) toolArgs.path = args.path;
+  if (args.path) toolArgs.path = resolvedTargetDir;
   if (args.sector) toolArgs.sector = args.sector;
   if (args.query) toolArgs.query = args.query;
   if (args.brand) toolArgs.brand = args.brand;
@@ -298,6 +341,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;
   if (args.probe) toolArgs.probe = true;
+  if (args.dryRun) toolArgs.dryRun = true;
+  if (args.force) toolArgs.force = true;
   let result: ToolExecutionResult;
   try {
     result = await tool.execute(toolArgs, ctx);

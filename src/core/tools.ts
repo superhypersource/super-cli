@@ -1,5 +1,6 @@
-import { access, readdir } from "node:fs/promises";
+import { access, lstat, mkdir, readdir, readlink, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
+import { DEFAULT_UI_PORT, loadProjectConfig } from "./config.ts";
 import { runForgePipeline } from "./forge.ts";
 import { assertPathWithinBase } from "./paths.ts";
 import { probeMeshNode, runMeshWorkflow } from "../mcp/orchestrator.ts";
@@ -7,6 +8,8 @@ import type {
   CoreToolDefinition,
   DoctorCheck,
   DoctorReport,
+  InitEntryResult,
+  InitReport,
   MeshNodeReport,
   MeshOrchestrationStep,
   ToolContext,
@@ -44,6 +47,167 @@ const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: strin
 const KNOWN_ORG_REPOS = ["super-cli", "repostitch", "hypergit", "devstack-box"] as const;
 const DEFAULT_MCP_ENTRIES = ["src/mcp/server.ts", "src/mcp.js", "mcp/server.ts"] as const;
 const MESH_IGNORED_DIRS = new Set([".agents", ".agent", "_agents", ".git", "node_modules"]);
+
+interface ScaffoldEntry {
+  relPath: string;
+  displayPath: string;
+  kind: "file" | "directory";
+  content?: string;
+}
+
+const STARTER_AGENTS_MD = [
+  "# AGENTS.md",
+  "",
+  "Instructions for AI coding agents and human contributors working in this repository.",
+  "",
+  "## Architecture & Invariants",
+  "",
+  "1. **Super Manifesto Compliance:**",
+  "   - Keep `AGENTS.md`, `LICENSE`, `.gitignore`, and `design/` present and up to date.",
+  "2. **Zero Secrets:**",
+  "   - Never commit `.env` files, tokens, private keys, or personal machine paths.",
+  "   - Store personal `super-cli` overrides in `super.local.json` (gitignored).",
+  "3. **Open Design (`/design`):**",
+  "   - Visual assets live in `design/` as SVG or `.penpot` files under **CC-BY-SA 4.0**.",
+  "",
+  "## Verification Commands",
+  "",
+  "```bash",
+  "super doctor",
+  "super scan",
+  "super verify",
+  "```",
+  "",
+].join("\n");
+
+const STARTER_LICENSE = [
+  "MIT License",
+  "",
+  "Copyright (c) 2026 superhypersource",
+  "",
+  "Permission is hereby granted, free of charge, to any person obtaining a copy",
+  'of this software and associated documentation files (the "Software"), to deal',
+  "in the Software without restriction, including without limitation the rights",
+  "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell",
+  "copies of the Software, and to permit persons to whom the Software is",
+  "furnished to do so, subject to the following conditions:",
+  "",
+  "The above copyright notice and this permission notice shall be included in all",
+  "copies or substantial portions of the Software.",
+  "",
+  'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR',
+  "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,",
+  "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE",
+  "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+  "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,",
+  "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE",
+  "SOFTWARE.",
+  "",
+  "---",
+  "",
+  "Note: Visual and design source assets in `/design` are licensed under the",
+  "Creative Commons Attribution-ShareAlike 4.0 International (CC-BY-SA 4.0)",
+  "license unless otherwise noted.",
+  "",
+].join("\n");
+
+const STARTER_GITIGNORE = [
+  "# Dependencies & build outputs",
+  "node_modules/",
+  "dist/",
+  "build/",
+  "coverage/",
+  "",
+  "# Local Super CLI overrides",
+  "super.local.json",
+  "",
+  "# Environment & secrets (Zero-Secrets policy)",
+  ".env",
+  ".env.*",
+  "!.env.example",
+  "*.key",
+  "*.pem",
+  "*.p12",
+  "*.pfx",
+  "*.secret",
+  "",
+  "# Logs & OS files",
+  "*.log",
+  "npm-debug.log*",
+  ".DS_Store",
+  "Thumbs.db",
+  "",
+].join("\n");
+
+const STARTER_SUPER_JSON =
+  JSON.stringify(
+    {
+      ui: {
+        port: DEFAULT_UI_PORT,
+      },
+      forge: {
+        sector: "retail",
+        execute: false,
+      },
+      mesh: {
+        strict: false,
+        probe: false,
+      },
+    },
+    null,
+    2,
+  ) + "\n";
+
+const INIT_SCAFFOLD_ENTRIES: readonly ScaffoldEntry[] = [
+  {
+    relPath: "AGENTS.md",
+    displayPath: "AGENTS.md",
+    kind: "file",
+    content: STARTER_AGENTS_MD,
+  },
+  {
+    relPath: "LICENSE",
+    displayPath: "LICENSE",
+    kind: "file",
+    content: STARTER_LICENSE,
+  },
+  {
+    relPath: ".gitignore",
+    displayPath: ".gitignore",
+    kind: "file",
+    content: STARTER_GITIGNORE,
+  },
+  {
+    relPath: "design",
+    displayPath: "design/",
+    kind: "directory",
+  },
+  {
+    relPath: "super.json",
+    displayPath: "super.json",
+    kind: "file",
+    content: STARTER_SUPER_JSON,
+  },
+];
+
+async function assertScaffoldEntryWithinBase(
+  entry: ScaffoldEntry,
+  targetDir: string,
+): Promise<string> {
+  const validatedPath = await assertPathWithinBase(
+    entry.relPath,
+    targetDir,
+    targetDir,
+    entry.displayPath,
+  );
+  const rawPath = resolve(targetDir, entry.relPath);
+  const linkStat = await lstat(rawPath).catch(() => null);
+  if (linkStat?.isSymbolicLink()) {
+    const linkTarget = await readlink(rawPath);
+    await assertPathWithinBase(linkTarget, dirname(rawPath), targetDir, entry.displayPath);
+  }
+  return validatedPath;
+}
 
 async function pathExists(targetPath: string): Promise<boolean> {
   try {
@@ -164,6 +328,189 @@ async function inspectMeshNode(
  * Canonical registry of capabilities exposed identically by both CLI and MCP.
  */
 export const CORE_TOOLS: readonly CoreToolDefinition[] = [
+  {
+    name: "super_init",
+    cliCommand: "init",
+    description:
+      "Scaffold missing Super Manifesto files (AGENTS.md, LICENSE, .gitignore, design/) and starter super.json.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Target repository directory to initialize (defaults to current working directory).",
+        },
+        dryRun: {
+          type: "boolean",
+          description: "When true, preview planned files without writing to disk.",
+        },
+        force: {
+          type: "boolean",
+          description: "When true, overwrite existing scaffolded files.",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      const allowedBase = ctx.allowedBaseDir ? resolve(ctx.allowedBaseDir) : resolve(ctx.cwd);
+      const hasExplicitPath = typeof args.path === "string" && args.path.trim().length > 0;
+      const dryRun = Boolean(args.dryRun);
+      const force = Boolean(args.force);
+
+      let targetDir: string;
+      const resolvedEntries: Array<{ entry: ScaffoldEntry; fullPath: string }> = [];
+      try {
+        targetDir = hasExplicitPath
+          ? await assertPathWithinBase(args.path as string, ctx.cwd, allowedBase, "path")
+          : await assertPathWithinBase(".", ctx.cwd, allowedBase, "path");
+
+        for (const entry of INIT_SCAFFOLD_ENTRIES) {
+          const fullPath = await assertScaffoldEntryWithinBase(entry, targetDir);
+          resolvedEntries.push({ entry, fullPath });
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          summary: `Validation error: ${message}`,
+          data: { error: message },
+        };
+      }
+
+      if (!dryRun) {
+        await mkdir(targetDir, { recursive: true });
+      }
+
+      const entries: InitEntryResult[] = [];
+      const created: string[] = [];
+      const overwritten: string[] = [];
+      const skipped: string[] = [];
+      const planned: string[] = [];
+
+      for (const { entry, fullPath } of resolvedEntries) {
+        const existingStat = await lstat(fullPath).catch(() => null);
+        const exists = existingStat !== null;
+
+        if (entry.kind === "directory") {
+          if (exists && existingStat.isDirectory()) {
+            skipped.push(entry.displayPath);
+            entries.push({
+              path: entry.displayPath,
+              kind: "directory",
+              status: "skipped",
+              reason: "already exists",
+            });
+            continue;
+          }
+
+          if (exists && !force) {
+            skipped.push(entry.displayPath);
+            entries.push({
+              path: entry.displayPath,
+              kind: "directory",
+              status: "skipped",
+              reason: "already exists",
+            });
+            continue;
+          }
+
+          if (dryRun) {
+            planned.push(entry.displayPath);
+            entries.push({
+              path: entry.displayPath,
+              kind: "directory",
+              status: "planned",
+              reason: exists ? "would replace with directory" : "would create",
+            });
+            continue;
+          }
+
+          if (exists) {
+            await rm(fullPath, { recursive: true, force: true });
+          }
+          await mkdir(fullPath, { recursive: true });
+          if (exists) {
+            overwritten.push(entry.displayPath);
+            entries.push({
+              path: entry.displayPath,
+              kind: "directory",
+              status: "overwritten",
+            });
+          } else {
+            created.push(entry.displayPath);
+            entries.push({
+              path: entry.displayPath,
+              kind: "directory",
+              status: "created",
+            });
+          }
+          continue;
+        }
+
+        if (exists && !force) {
+          skipped.push(entry.displayPath);
+          entries.push({
+            path: entry.displayPath,
+            kind: "file",
+            status: "skipped",
+            reason: "already exists",
+          });
+          continue;
+        }
+
+        if (dryRun) {
+          planned.push(entry.displayPath);
+          entries.push({
+            path: entry.displayPath,
+            kind: "file",
+            status: "planned",
+            reason: exists ? "would overwrite" : "would create",
+          });
+          continue;
+        }
+
+        await writeFile(fullPath, entry.content ?? "", "utf8");
+        if (exists) {
+          overwritten.push(entry.displayPath);
+          entries.push({
+            path: entry.displayPath,
+            kind: "file",
+            status: "overwritten",
+          });
+        } else {
+          created.push(entry.displayPath);
+          entries.push({
+            path: entry.displayPath,
+            kind: "file",
+            status: "created",
+          });
+        }
+      }
+
+      const report: InitReport = {
+        targetDir,
+        dryRun,
+        force,
+        created,
+        overwritten,
+        skipped,
+        planned,
+        entries,
+      };
+
+      const summary = dryRun
+        ? `Init [dry-run]: ${planned.length} planned, ${skipped.length} skipped in ${targetDir}`
+        : overwritten.length > 0
+          ? `Init: ${created.length} created, ${overwritten.length} overwritten, ${skipped.length} skipped in ${targetDir}`
+          : `Init: ${created.length} created, ${skipped.length} skipped in ${targetDir}`;
+
+      return {
+        ok: true,
+        summary,
+        data: report,
+      };
+    },
+  },
   {
     name: "super_status",
     cliCommand: "status",
@@ -308,11 +655,21 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const explicitDir =
+      const explicitPathArg =
         typeof args.path === "string" && args.path.trim()
           ? resolve(ctx.cwd, args.path.trim())
           : null;
-      const shouldProbe = Boolean(args.probe);
+      const { config } = await loadProjectConfig(explicitPathArg ?? ctx.cwd);
+      const meshConfig = config.mesh;
+      const explicitDir =
+        explicitPathArg ??
+        (typeof meshConfig?.orgRoot === "string" && meshConfig.orgRoot.trim()
+          ? resolve(ctx.cwd, meshConfig.orgRoot.trim())
+          : null);
+      const shouldProbe =
+        typeof args.probe === "boolean" ? args.probe : (meshConfig?.probe ?? false);
+      const requestedStrict =
+        typeof args.strict === "boolean" ? args.strict : (meshConfig?.strict ?? false);
       const probeTimeoutMs =
         typeof args.probeTimeoutMs === "number" && Number.isFinite(args.probeTimeoutMs) && args.probeTimeoutMs > 0
           ? args.probeTimeoutMs
@@ -359,7 +716,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       const manifestoNodes = nodes.filter((n) => n.manifestoReady).length;
       const mode: "standalone" | "multi-node" =
         standaloneRepoDir !== null || nodes.length < 2 ? "standalone" : "multi-node";
-      const strictMultiNode = Boolean(args.strict) || mode === "multi-node";
+      const strictMultiNode = requestedStrict || mode === "multi-node";
       const ok = strictMultiNode ? nodes.length > 0 && mcpNodes >= 2 : nodes.length > 0 && mcpNodes >= 1;
       const nextActions = nodes
         .filter((n) => !n.manifestoReady || !n.mcpReady)
@@ -582,9 +939,6 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         candidateOrg = hasExplicitPath
           ? await assertPathWithinBase(args.path as string, ctx.cwd, allowedBase, "path")
           : resolve(ctx.cwd);
-        if (hasExplicitOut) {
-          validatedOutDir = await assertPathWithinBase(args.out as string, ctx.cwd, allowedBase, "out");
-        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return {
@@ -592,6 +946,22 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           summary: `Validation error: ${message}`,
           data: { error: message },
         };
+      }
+
+      const { config } = await loadProjectConfig(hasExplicitPath ? candidateOrg : ctx.cwd);
+      const forgeConfig = config.forge;
+      const rawOut = hasExplicitOut ? (args.out as string) : forgeConfig?.out;
+      if (typeof rawOut === "string" && rawOut.trim().length > 0) {
+        try {
+          validatedOutDir = await assertPathWithinBase(rawOut, ctx.cwd, allowedBase, "out");
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return {
+            ok: false,
+            summary: `Validation error: ${message}`,
+            data: { error: message },
+          };
+        }
       }
 
       const activeRepoRoot = await resolveActiveRepoRoot(ctx.cwd);
@@ -614,7 +984,10 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         orgRoot = activeRepoRoot;
       }
 
-      const requestedExecute = Boolean(args.execute);
+      const requestedExecute =
+        typeof args.execute === "boolean" ? args.execute : (forgeConfig?.execute ?? false);
+      const effectiveSector =
+        typeof args.sector === "string" ? args.sector : (forgeConfig?.sector ?? "retail");
 
       let forgeReport: Awaited<ReturnType<typeof runForgePipeline>>;
       try {
@@ -625,7 +998,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             brand: typeof args.brand === "string" ? args.brand : undefined,
             outDir: validatedOutDir,
             orgRoot,
-            execute: requestedExecute,
+            execute: typeof args.execute === "boolean" ? args.execute : undefined,
+            defaults: forgeConfig,
           },
           ctx.commandRunner,
         );
@@ -633,10 +1007,10 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         const message = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
-          summary: `Forge [failed] (${typeof args.sector === "string" ? args.sector : "retail"}) -> ${message}`,
+          summary: `Forge [failed] (${effectiveSector}) -> ${message}`,
           data: {
             mode: requestedExecute ? "executed" : "dry-run",
-            sector: typeof args.sector === "string" ? args.sector : "retail",
+            sector: effectiveSector,
             error: message,
           },
         };
