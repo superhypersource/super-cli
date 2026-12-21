@@ -460,7 +460,7 @@ test("runForgePipeline passes -- before query and strips newlines from brandName
   }
 });
 
-test("runForgePipeline rejects devstackCli symlink escaping orgRoot without creating output or running node", async () => {
+test("runForgePipeline rejects devstackCli symlink escaping orgRoot without creating output or running node", async (t) => {
   const tempRoot = await mkdtemp(join(tmpdir(), "super-forge-symlink-"));
   try {
     const orgRoot = join(tempRoot, "org");
@@ -470,7 +470,15 @@ test("runForgePipeline rejects devstackCli symlink escaping orgRoot without crea
     await mkdir(outsideDir, { recursive: true });
     const outsideScript = join(outsideDir, "evil.js");
     await writeFile(outsideScript, "process.exit(1);\n", "utf8");
-    await symlink(outsideScript, join(orgRoot, "devstack-box", "bin", "devstack.js"));
+    try {
+      await symlink(outsideScript, join(orgRoot, "devstack-box", "bin", "devstack.js"));
+    } catch (err) {
+      if (process.platform === "win32" && (err as NodeJS.ErrnoException).code === "EPERM") {
+        t.skip("Creating symlinks on Windows requires Developer Mode or elevated privileges");
+        return;
+      }
+      throw err;
+    }
 
     let nodeCalled = false;
     await assert.rejects(
@@ -499,14 +507,22 @@ test("runForgePipeline rejects devstackCli symlink escaping orgRoot without crea
   }
 });
 
-test("super_forge tool blocks out and path escaping the active workspace", async () => {
+test("super_forge tool blocks out and path escaping the active workspace", async (t) => {
   const tempRoot = await mkdtemp(join(tmpdir(), "super-forge-workspace-"));
   try {
     const workspace = join(tempRoot, "workspace");
     const outside = join(tempRoot, "outside");
     await mkdir(workspace, { recursive: true });
     await mkdir(outside, { recursive: true });
-    await symlink(outside, join(workspace, "escape-link"));
+    try {
+      await symlink(outside, join(workspace, "escape-link"));
+    } catch (err) {
+      if (process.platform === "win32" && (err as NodeJS.ErrnoException).code === "EPERM") {
+        t.skip("Creating symlinks on Windows requires Developer Mode or elevated privileges");
+        return;
+      }
+      throw err;
+    }
 
     const ctx = {
       cwd: workspace,
