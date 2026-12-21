@@ -643,6 +643,11 @@ ${SYNCED_TOKENS_CSS}
     }
 
     .seg-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 24px;
+      min-width: 24px;
       padding: 3px 8px;
       border-radius: 4px;
       font-family: var(--font-mono);
