@@ -279,7 +279,7 @@ test("MCP resources/read returns super://runtime", async () => {
   assert.ok(res && res.result);
   const result = res.result as { contents: Array<{ uri: string; text: string }> };
   assert.equal(result.contents[0].uri, "super://runtime");
-  assert.equal(JSON.parse(result.contents[0].text).backend, "phase1-ts");
+  assert.equal(JSON.parse(result.contents[0].text).backend, createRuntimeBackend().id);
 });
 
 test("MCP stdio conformance: initialize, ping, malformed frames, invalid args, missing path, unknown tool, and ordering", async () => {

@@ -1,0 +1,18 @@
+[package]
+name = "super_cli_native"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "MIT-licensed Phase 2 napi-rs native secret scanner and runtime primitives for super-cli"
+
+[lib]
+name = "super_cli_native"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+napi = { version = "2", default-features = false, features = ["napi4"] }
+napi-derive = "2"
+
+[build-dependencies]
+napi-build = "2"
