@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
 import { CORE_TOOLS } from "../core/tools.ts";
+import { getDashboardFormA11yScript } from "./formA11y.ts";
 export type MissionControlMode = "live" | "demo";
 
 export interface RenderMissionControlOptions {
@@ -738,6 +739,13 @@ ${SYNCED_TOKENS_CSS}
       color: var(--cyan);
     }
 
+    input[aria-invalid="true"],
+    select[aria-invalid="true"],
+    textarea[aria-invalid="true"] {
+      border-color: var(--rose) !important;
+      box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.25);
+    }
+
     .tool-meta-desc {
       font-size: 12px;
       color: var(--text-secondary);
@@ -1182,6 +1190,7 @@ ${SYNCED_TOKENS_CSS}
   <script>
     const MISSION_CONTROL_MODE = ${serializeForScript(mode)};
     const IS_DEMO_MODE = MISSION_CONTROL_MODE === 'demo';
+    ${getDashboardFormA11yScript()}
     ${demoScriptBlock}
 
     let rpcIdCounter = 1;
@@ -1247,21 +1256,55 @@ ${SYNCED_TOKENS_CSS}
       return toolName.startsWith('super_') ? toolName.slice('super_'.length) : toolName;
     }
 
-    function showErrorPanel(prefix, title, code, message) {
-      const panel = document.getElementById(prefix + '-error-panel');
+    const errorTargetsByPrefix = {
+      cli: [],
+      mcp: [],
+      'mcp-resource': []
+    };
+
+    function getDefaultErrorTargets(prefix) {
+      if (prefix === 'cli' || prefix === 'mcp-resource') {
+        return workspaceEl ? [workspaceEl] : [];
+      }
+      if (prefix === 'mcp') {
+        return editorMode === 'raw'
+          ? (mcpReqEl ? [mcpReqEl] : [])
+          : (mcpSelectEl ? [mcpSelectEl] : []);
+      }
+      return [];
+    }
+
+    function showErrorPanel(prefix, title, code, message, targets) {
+      const panelId = prefix + '-error-panel';
+      const panel = document.getElementById(panelId);
       const titleEl = document.getElementById(prefix + '-error-title');
       const codeEl = document.getElementById(prefix + '-error-code');
       const msgEl = document.getElementById(prefix + '-error-message');
       if (!panel) return;
+      for (const prev of (errorTargetsByPrefix[prefix] || [])) {
+        clearFieldError(prev, panelId);
+      }
       titleEl.textContent = title;
       codeEl.textContent = code;
       msgEl.textContent = message;
       panel.classList.remove('hidden');
+      const boundTargets = Array.isArray(targets) && targets.length > 0
+        ? targets
+        : getDefaultErrorTargets(prefix);
+      errorTargetsByPrefix[prefix] = boundTargets;
+      for (const target of boundTargets) {
+        setFieldError(target, panelId);
+      }
     }
 
     function hideErrorPanel(prefix) {
-      const panel = document.getElementById(prefix + '-error-panel');
+      const panelId = prefix + '-error-panel';
+      const panel = document.getElementById(panelId);
       if (panel) panel.classList.add('hidden');
+      for (const prev of (errorTargetsByPrefix[prefix] || [])) {
+        clearFieldError(prev, panelId);
+      }
+      errorTargetsByPrefix[prefix] = [];
     }
 
     function setMcpStatusPill(kind, label) {
@@ -1498,6 +1541,7 @@ ${SYNCED_TOKENS_CSS}
           if (isRequired) checkbox.required = true;
           checkbox.addEventListener('change', () => {
             state[propName] = checkbox.checked;
+            clearFieldError(checkbox, 'mcp-error-panel');
             syncRawEditorFromForm();
           });
 
@@ -1519,9 +1563,11 @@ ${SYNCED_TOKENS_CSS}
           textCol.appendChild(labelSpan);
           if (propDesc) {
             const desc = document.createElement('span');
+            desc.id = fieldId + '-desc';
             desc.className = 'form-desc';
             desc.textContent = propDesc;
             textCol.appendChild(desc);
+            bindFieldDescription(checkbox, desc.id);
           }
 
           row.appendChild(checkbox);
@@ -1563,6 +1609,7 @@ ${SYNCED_TOKENS_CSS}
           if (isRequired) input.required = true;
           input.addEventListener('input', () => {
             state[propName] = input.value;
+            clearFieldError(input, 'mcp-error-panel');
             syncRawEditorFromForm();
           });
 
@@ -1570,9 +1617,11 @@ ${SYNCED_TOKENS_CSS}
           field.appendChild(input);
           if (propDesc) {
             const desc = document.createElement('div');
+            desc.id = fieldId + '-desc';
             desc.className = 'form-desc';
             desc.textContent = propDesc;
             field.appendChild(desc);
+            bindFieldDescription(input, desc.id);
           }
           mcpFormEl.appendChild(field);
         }
@@ -1775,7 +1824,32 @@ ${SYNCED_TOKENS_CSS}
       if (editorMode === 'form') {
         const tool = getToolByName(activeToolName);
         if (!tool) {
-          showErrorPanel('mcp', 'No Tool Selected', 'CLIENT', 'Select a discovered MCP tool before executing.');
+          showErrorPanel('mcp', 'No Tool Selected', 'CLIENT', 'Select a discovered MCP tool before executing.', [mcpSelectEl]);
+          return;
+        }
+        const requiredList = Array.isArray(tool.inputSchema && tool.inputSchema.required)
+          ? tool.inputSchema.required
+          : [];
+        const invalidInputs = [];
+        const missingNames = [];
+        for (const reqName of requiredList) {
+          const fieldEl = document.getElementById('mcp-arg-' + tool.name + '-' + reqName);
+          if (fieldEl && fieldEl.type !== 'checkbox' && !String(fieldEl.value || '').trim()) {
+            invalidInputs.push(fieldEl);
+            missingNames.push(reqName);
+          }
+        }
+        if (invalidInputs.length > 0) {
+          mcpResStatusEl.className = 'pill pill-rose';
+          mcpResStatusEl.textContent = 'INVALID';
+          showErrorPanel(
+            'mcp',
+            'Missing Required Arguments',
+            'VALIDATION',
+            'Please fill in required field(s): ' + missingNames.join(', '),
+            invalidInputs
+          );
+          invalidInputs[0].focus();
           return;
         }
         payload = {
@@ -1795,7 +1869,7 @@ ${SYNCED_TOKENS_CSS}
         } catch (err) {
           mcpResStatusEl.className = 'pill pill-rose';
           mcpResStatusEl.textContent = 'INVALID JSON';
-          showErrorPanel('mcp', 'Invalid JSON Payload', 'SYNTAX', err instanceof Error ? err.message : String(err));
+          showErrorPanel('mcp', 'Invalid JSON Payload', 'SYNTAX', err instanceof Error ? err.message : String(err), [mcpReqEl]);
           mcpResEl.textContent = '';
           return;
         }
@@ -2120,11 +2194,18 @@ ${SYNCED_TOKENS_CSS}
       setEditorMode('raw');
     });
 
+    workspaceEl.addEventListener('input', () => {
+      clearFieldError(workspaceEl, 'cli-error-panel');
+      clearFieldError(workspaceEl, 'mcp-resource-error-panel');
+    });
+
     mcpReqEl.addEventListener('input', () => {
       rawModified = true;
+      clearFieldError(mcpReqEl, 'mcp-error-panel');
     });
 
     mcpSelectEl.addEventListener('change', () => {
+      clearFieldError(mcpSelectEl, 'mcp-error-panel');
       activeToolName = mcpSelectEl.value;
       renderToolForm(getToolByName(activeToolName));
     });
