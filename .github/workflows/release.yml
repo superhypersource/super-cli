@@ -15,6 +15,7 @@ jobs:
       id-token: write
       attestations: write
     uses: superhypersource/.github/.github/workflows/reusable-release-v1.yml@main
+    secrets: inherit
     with:
       node-version: '22'
       install-command: 'npm ci'
@@ -23,3 +24,7 @@ jobs:
       build-command: ''
       package-tarball: true
       generate-provenance: true
+      environment: 'release'
+      draft: true
+      publish-npm: true
+      npm-access: 'public'
