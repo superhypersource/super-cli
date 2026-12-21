@@ -219,6 +219,13 @@ export async function runForgePipeline(
         `Invalid devstack CLI path: "${realDevstackCli}" resolves outside organization root "${realOrgRoot}".`,
       );
     }
+    try {
+      await access(realDevstackCli);
+    } catch {
+      throw new Error(
+        `Missing devstack-box dependency at ${devstackCli}. Clone https://github.com/superhypersource/devstack-box as a sibling repository under ${input.orgRoot} or pass --path <orgRoot> pointing to the folder containing devstack-box.`,
+      );
+    }
 
     const targetParent = dirname(targetOutDir);
     const targetName = basename(targetOutDir);

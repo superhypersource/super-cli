@@ -69,7 +69,18 @@ export function createRuntimeBackend(): RuntimeBackend {
 
     async scanSecrets(targetDir: string): Promise<SecretScanReport> {
       const files: string[] = [];
-      await collectFiles(targetDir, targetDir, files);
+      try {
+        await collectFiles(targetDir, targetDir, files);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "ENOENT") {
+          throw new Error(`Directory not found: ${targetDir}`);
+        }
+        if (code === "ENOTDIR") {
+          throw new Error(`Not a directory: ${targetDir}`);
+        }
+        throw err;
+      }
 
       const findings: SecretFinding[] = [];
       for (const filePath of files) {

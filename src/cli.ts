@@ -47,9 +47,16 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     probe: false,
   };
 
+  const valueFlags = new Set(["--path", "--port", "--sector", "--query", "--brand", "--out"]);
+
   let commandSet = false;
   for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i];
+    const rawToken = argv[i];
+    const eqIndex = rawToken.indexOf("=");
+    const hasInlineValue = eqIndex !== -1 && valueFlags.has(rawToken.slice(0, eqIndex));
+    const token = hasInlineValue ? rawToken.slice(0, eqIndex) : rawToken;
+    const inlineValue = hasInlineValue ? rawToken.slice(eqIndex + 1) : undefined;
+
     if (token === "--help" || token === "-h") {
       parsed.help = true;
     } else if (token === "--version" || token === "-v") {
@@ -63,33 +70,33 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     } else if (token === "--probe") {
       parsed.probe = true;
     } else if (token === "--sector" || token === "--query" || token === "--brand" || token === "--out") {
-      const next = argv[i + 1];
-      if (!next || next.startsWith("-")) {
+      const next = hasInlineValue ? inlineValue : argv[i + 1];
+      if (!next || (!hasInlineValue && next.startsWith("-"))) {
         throw new Error(`Flag ${token} requires a value.`);
       }
       const key = token.slice(2) as "sector" | "query" | "brand" | "out";
       parsed[key] = next;
-      i += 1;
+      if (!hasInlineValue) i += 1;
     } else if (token === "--path" || token === "-p") {
-      const next = argv[i + 1];
-      if (!next || next.startsWith("-")) {
+      const next = hasInlineValue ? inlineValue : argv[i + 1];
+      if (!next || (!hasInlineValue && next.startsWith("-"))) {
         throw new Error(`Flag ${token} requires a directory path value.`);
       }
       parsed.path = next;
-      i += 1;
+      if (!hasInlineValue) i += 1;
     } else if (token === "--port") {
-      const next = argv[i + 1];
+      const next = hasInlineValue ? inlineValue : argv[i + 1];
       const parsedPort = Number(next);
       if (!next || !Number.isInteger(parsedPort) || parsedPort <= 0 || parsedPort > 65535) {
         throw new Error(`Flag ${token} requires a valid TCP port (1-65535).`);
       }
       parsed.port = parsedPort;
-      i += 1;
-    } else if (!token.startsWith("-") && !commandSet) {
-      parsed.command = token;
+      if (!hasInlineValue) i += 1;
+    } else if (!rawToken.startsWith("-") && !commandSet) {
+      parsed.command = rawToken;
       commandSet = true;
     } else {
-      throw new Error(`Unknown argument: ${token}`);
+      throw new Error(`Unknown argument: ${rawToken}`);
     }
   }
 
@@ -269,7 +276,18 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
   if (args.command === "ui") {
     const port = args.port ?? 4173;
-    const server = await startUiServer(ctx, port);
+    let server;
+    try {
+      server = await startUiServer(ctx, port);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (args.json) {
+        io.stdout(JSON.stringify({ ok: false, error: message }, null, 2));
+      } else {
+        io.stderr(`Error: ${message}`);
+      }
+      return 1;
+    }
     const addr = server.address();
     const boundPort = typeof addr === "object" && addr ? addr.port : port;
     io.stdout(`Super CLI Mission Control running at http://127.0.0.1:${boundPort}`);

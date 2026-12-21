@@ -155,6 +155,28 @@ test("CLI forge and verify commands emit valid JSON reports in standalone and mu
   }
 });
 
+test("runForgePipeline reports a clear error when devstack-box is missing in execute mode", async () => {
+  const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-missing-devstack-"));
+  const outDir = join(orgRoot, "generated-app");
+  let spawnedNode = false;
+  try {
+    await assert.rejects(
+      () =>
+        runForgePipeline(
+          { sector: "retail", brand: "Demo", orgRoot, outDir, execute: true },
+          async (cmd) => {
+            if (cmd === "node") spawnedNode = true;
+            return { stdout: "[]", stderr: "" };
+          },
+        ),
+      /Missing devstack-box dependency/,
+    );
+    assert.equal(spawnedNode, false);
+  } finally {
+    await rm(orgRoot, { recursive: true, force: true });
+  }
+});
+
 test("runForgePipeline fails fast on gh repo fork errors, leaves targetOutDir empty, and super_forge returns ok: false", async () => {
   const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-fail-"));
   const targetOutDir = join(orgRoot, "forged-clinic");
@@ -221,6 +243,10 @@ test("runForgePipeline stages atomically, rolls back on Stage 3 failure, and rep
   const orgRoot = await mkdtemp(join(tmpdir(), "super-cli-forge-stage-"));
   const targetOutDir = join(orgRoot, "forged-retail");
   try {
+    const devstackCli = join(orgRoot, "devstack-box", "bin", "devstack.js");
+    await mkdir(dirname(devstackCli), { recursive: true });
+    await writeFile(devstackCli, "// stub devstack cli\n", "utf8");
+
     // 1. Simulated Stage 3 failure leaves targetOutDir untouched and cleans up staging dir
     await assert.rejects(
       runForgePipeline(
@@ -283,7 +309,6 @@ test("runForgePipeline stages atomically, rolls back on Stage 3 failure, and rep
     const entriesAfterSuccess = await readdir(orgRoot);
     assert.equal(entriesAfterSuccess.some((e) => e.startsWith(".super-forge-stage-")), false);
 
-    const devstackCli = join(orgRoot, "devstack-box", "bin", "devstack.js");
     assert.equal(
       report.stages.containerize.devstackCommand,
       `node "${devstackCli}" --pack dukaan-box --brand "Gupta Kirana" --name ${basename(targetOutDir)} --out "${dirname(targetOutDir)}" --force`,

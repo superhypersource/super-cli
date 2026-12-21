@@ -172,7 +172,7 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
           jsonrpc: '2.0',
           id,
           result: {
-            protocolVersion: '2024-11-05',
+            protocolVersion: '2025-03-26',
             capabilities: { tools: {}, resources: {} },
             serverInfo: { name: '${cliName}', version: '${cliVersion}' }
           }
@@ -407,18 +407,28 @@ ${SYNCED_TOKENS_CSS}
     .workspace-input {
       width: 100%;
       height: 32px;
-      padding: 0 10px 0 30px;
+      padding: 0 110px 0 30px;
       border-radius: 6px;
       background: var(--bg-elevated);
       border: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: 12px;
       outline: none;
-      transition: border-color 0.15s ease;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
 
     .workspace-input:focus {
       border-color: var(--emerald);
+    }
+
+    .workspace-input.is-error {
+      border-color: rgba(251, 113, 133, 0.65);
+      box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.22);
+    }
+
+    .workspace-input.is-error:focus {
+      border-color: var(--rose);
+      box-shadow: 0 0 0 2px rgba(251, 113, 133, 0.28);
     }
 
     .workspace-icon {
@@ -426,6 +436,20 @@ ${SYNCED_TOKENS_CSS}
       left: 9px;
       color: var(--text-muted);
       pointer-events: none;
+      transition: color 0.15s ease;
+    }
+
+    .workspace-icon.is-error {
+      color: var(--rose);
+    }
+
+    .workspace-hint {
+      position: absolute;
+      right: 10px;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      pointer-events: none;
+      user-select: none;
     }
 
     .topbar-actions {
@@ -449,12 +473,12 @@ ${SYNCED_TOKENS_CSS}
       white-space: nowrap;
     }
 
-    .btn-primary:hover {
+    .btn-primary:hover:not(:disabled) {
       filter: brightness(1.08);
     }
 
     .btn-primary:disabled {
-      opacity: 0.55;
+      opacity: 0.6;
       cursor: not-allowed;
     }
 
@@ -589,6 +613,132 @@ ${SYNCED_TOKENS_CSS}
     .scan-banner.flagged {
       border-color: rgba(251, 113, 133, 0.45);
       background: var(--rose-soft);
+    }
+
+    .scan-banner.error-banner {
+      border-color: rgba(251, 113, 133, 0.48);
+      background: rgba(136, 19, 55, 0.24);
+      flex-direction: column;
+      align-items: stretch;
+      gap: 7px;
+    }
+
+    .error-banner-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .error-banner-title-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .error-title {
+      font-weight: 600;
+      font-size: 12.5px;
+      color: #fda4af;
+    }
+
+    .error-detail {
+      font-size: 11px;
+      color: rgba(254, 205, 211, 0.8);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .doctor-error-panel {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(251, 113, 133, 0.45);
+      background: rgba(136, 19, 55, 0.22);
+    }
+
+    .doctor-error-body {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+    }
+
+    .doctor-error-icon {
+      color: var(--rose);
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .doctor-error-msg {
+      margin: 4px 0 0;
+      font-size: 11.5px;
+      color: rgba(254, 205, 211, 0.78);
+      line-height: 1.45;
+      word-break: break-word;
+    }
+
+    .error-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+
+    .btn-inline {
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-inline-retry {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    .btn-inline-retry:hover {
+      border-color: var(--text-secondary);
+    }
+
+    .btn-inline-reset {
+      background: rgba(251, 113, 133, 0.15);
+      border: 1px solid rgba(251, 113, 133, 0.42);
+      color: #fda4af;
+    }
+
+    .btn-inline-reset:hover {
+      background: rgba(251, 113, 133, 0.25);
+    }
+
+    .cli-cmd-line {
+      color: var(--text);
+    }
+
+    .cli-prompt {
+      color: var(--emerald);
+    }
+
+    .cli-error-line {
+      color: var(--rose);
+      margin-top: 10px;
+      display: block;
+    }
+
+    .cli-exit-line {
+      color: var(--text-muted);
+      margin-top: 4px;
+      display: block;
     }
 
     /* Split Console */
@@ -985,18 +1135,19 @@ ${SYNCED_TOKENS_CSS}
     </div>
 
     <div class="workspace-wrap">
-      <svg class="workspace-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+      <svg id="workspace-icon" class="workspace-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
         <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
       </svg>
       <input id="workspace-path" class="workspace-input" type="text" aria-label="Workspace path" value="${safeWorkspace}" />
+      <span class="workspace-hint">Press Enter to run</span>
     </div>
 
     <div class="topbar-actions">
       <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill" style="text-decoration:none;">GitHub</a>
       <span id="backend-pill" class="pill pill-cyan">${isDemo ? "pages-demo" : "phase1-ts"}</span>
       <button id="run-all-btn" type="button" class="btn-primary">
-        <span>▶</span>
-        <span>Run All Checks</span>
+        <span id="run-all-icon">▶</span>
+        <span id="run-all-label">Run All Checks</span>
       </button>
     </div>
   </header>
@@ -1192,11 +1343,17 @@ ${SYNCED_TOKENS_CSS}
     let activeInspectorTab = 'tools';
     let editorMode = 'form';
     let jsonMode = false;
+    let isRunningAll = false;
     let formStateByTool = Object.create(null);
     let rawModified = false;
     let activeResourceUri = '';
 
     const workspaceEl = document.getElementById('workspace-path');
+    const workspaceIconEl = document.getElementById('workspace-icon');
+    const defaultWorkspace = workspaceEl.value;
+    const runAllBtn = document.getElementById('run-all-btn');
+    const runAllIconEl = document.getElementById('run-all-icon');
+    const runAllLabelEl = document.getElementById('run-all-label');
     const cliTabsEl = document.getElementById('cli-cmd-tabs');
     const cliOutputEl = document.getElementById('cli-output');
     const mcpSelectEl = document.getElementById('mcp-tool-select');
@@ -1232,6 +1389,16 @@ ${SYNCED_TOKENS_CSS}
 
     function getWorkspace() {
       return workspaceEl.value.trim();
+    }
+
+    function setWorkspaceErrorState(hasError) {
+      workspaceEl.classList.toggle('is-error', hasError);
+      workspaceIconEl.classList.toggle('is-error', hasError);
+      if (hasError) {
+        workspaceEl.setAttribute('aria-invalid', 'true');
+      } else {
+        workspaceEl.removeAttribute('aria-invalid');
+      }
     }
 
     function escapeHtmlClient(value) {
@@ -1376,6 +1543,108 @@ ${SYNCED_TOKENS_CSS}
           errorCode: 'NETWORK',
           errorMessage: err instanceof Error ? err.message : String(err)
         };
+      }
+    }
+
+    function wireRecoveryButtons(container) {
+      container.querySelectorAll('[data-action="retry"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          void runAllChecks();
+        });
+      });
+      container.querySelectorAll('[data-action="reset-path"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          void resetWorkspacePath();
+        });
+      });
+    }
+
+    async function resetWorkspacePath() {
+      workspaceEl.value = defaultWorkspace;
+      setWorkspaceErrorState(false);
+      await runAllChecks();
+    }
+
+    function renderDoctorError(errorMessage) {
+      const badge = document.getElementById('doctor-badge');
+      badge.textContent = 'Path error';
+      badge.className = 'pill pill-rose';
+
+      const list = document.getElementById('doctor-list');
+      list.className = '';
+      const heading = errorMessage.startsWith('Directory not found')
+        ? 'Directory not found'
+        : 'Doctor check failed';
+      list.innerHTML =
+        '<div class="doctor-error-panel" role="alert">' +
+          '<div class="doctor-error-body">' +
+            '<span class="doctor-error-icon">' +
+              '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+                '<circle cx="12" cy="12" r="9"></circle>' +
+                '<line x1="12" y1="8" x2="12" y2="12"></line>' +
+                '<line x1="12" y1="16" x2="12.01" y2="16"></line>' +
+              '</svg>' +
+            '</span>' +
+            '<div>' +
+              '<div class="error-title">' + escapeHtmlClient(heading) + '</div>' +
+              '<p class="doctor-error-msg">' + escapeHtmlClient(errorMessage) + '</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="error-actions">' +
+            '<button type="button" class="btn-inline btn-inline-retry" data-action="retry">Retry</button>' +
+            '<button type="button" class="btn-inline btn-inline-reset" data-action="reset-path">Reset Path</button>' +
+          '</div>' +
+        '</div>';
+      wireRecoveryButtons(list);
+    }
+
+    function renderScanError(errorMessage) {
+      document.getElementById('scan-files').textContent = '—';
+      document.getElementById('scan-findings-count').textContent = '—';
+      const banner = document.getElementById('scan-banner');
+      banner.className = 'scan-banner error-banner';
+      banner.setAttribute('role', 'alert');
+      banner.innerHTML =
+        '<div class="error-banner-head">' +
+          '<div class="error-banner-title-group">' +
+            '<span id="scan-pill" class="pill pill-rose">ERROR</span>' +
+            '<span id="scan-status-title" class="error-title">Scan failed</span>' +
+          '</div>' +
+          '<div class="error-actions">' +
+            '<button type="button" class="btn-inline btn-inline-retry" data-action="retry">Retry</button>' +
+            '<button type="button" class="btn-inline btn-inline-reset" data-action="reset-path">Reset Path</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="scan-status-sub" class="error-detail mono" title="' + escapeHtmlClient(errorMessage) + '">' +
+          escapeHtmlClient(errorMessage) +
+        '</div>';
+      wireRecoveryButtons(banner);
+    }
+
+    function renderScanSuccess(scanRes) {
+      const findings = scanRes.data.findings || [];
+      document.getElementById('scan-files').textContent = scanRes.data.filesScanned + ' files';
+      document.getElementById('scan-findings-count').textContent = String(findings.length);
+      const banner = document.getElementById('scan-banner');
+      banner.removeAttribute('role');
+      if (scanRes.ok) {
+        banner.className = 'scan-banner';
+        banner.innerHTML =
+          '<div>' +
+            '<div id="scan-status-title" style="font-weight: 600; font-size: 13px;">0 findings</div>' +
+            '<div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">No leaked tokens or .env secrets detected</div>' +
+          '</div>' +
+          '<span id="scan-pill" class="pill pill-emerald">CLEAN</span>';
+      } else {
+        banner.className = 'scan-banner flagged';
+        const first = findings[0];
+        const detail = first ? (first.file + ':' + first.line + ' (' + first.rule + ')') : 'Secrets detected';
+        banner.innerHTML =
+          '<div>' +
+            '<div id="scan-status-title" style="font-weight: 600; font-size: 13px;">' + findings.length + ' finding(s) flagged</div>' +
+            '<div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">' + escapeHtmlClient(detail) + '</div>' +
+          '</div>' +
+          '<span id="scan-pill" class="pill pill-rose">ALERT</span>';
       }
     }
 
@@ -1940,7 +2209,7 @@ ${SYNCED_TOKENS_CSS}
         id: nextRpcId(),
         method: 'initialize',
         params: {
-          protocolVersion: '2024-11-05',
+          protocolVersion: '2025-03-26',
           capabilities: {},
           clientInfo: { name: 'super-cli-mission-control', version: '${CLI_VERSION}' }
         }
@@ -2013,12 +2282,17 @@ ${SYNCED_TOKENS_CSS}
         const d = statusOut.payload.data;
         document.getElementById('stat-node').textContent = d.nodeVersion;
         document.getElementById('stat-platform').textContent = d.platform + '-' + d.arch;
-        document.getElementById('stat-backend').textContent = d.backend;
+        const backendEl = document.getElementById('stat-backend');
+        backendEl.textContent = d.backend;
+        backendEl.style.color = 'var(--emerald)';
         document.getElementById('backend-pill').textContent = d.backend;
       } else if (!statusOut.ok) {
         document.getElementById('stat-backend').textContent = 'ERROR';
         document.getElementById('stat-backend').style.color = 'var(--rose)';
       }
+
+      const hasPathError = Boolean(!doctorOut.ok || !scanOut.ok);
+      setWorkspaceErrorState(hasPathError);
 
       const doctorBadge = document.getElementById('doctor-badge');
       const doctorList = document.getElementById('doctor-list');
@@ -2028,6 +2302,7 @@ ${SYNCED_TOKENS_CSS}
         doctorBadge.textContent = passed + '/' + checks.length + ' checks passed';
         doctorBadge.className = 'pill ' + (doctorOut.payload.ok ? 'pill-emerald' : 'pill-rose');
 
+        doctorList.className = 'check-list';
         doctorList.innerHTML = checks.map((c) => (
           '<div class="check-row">' +
             '<span class="mono" style="color:' + (c.ok ? 'var(--emerald)' : 'var(--rose)') + '">' + (c.ok ? '✓ ' : '✕ ') + escapeHtmlClient(c.name) + '</span>' +
@@ -2035,38 +2310,28 @@ ${SYNCED_TOKENS_CSS}
           '</div>'
         )).join('');
       } else if (!doctorOut.ok) {
-        doctorBadge.textContent = doctorOut.errorCode || 'ERROR';
-        doctorBadge.className = 'pill pill-rose';
-        doctorList.innerHTML = '<div class="check-row"><span class="mono" style="color:var(--rose)">✕ ' + escapeHtmlClient(doctorOut.errorMessage || 'Doctor failed') + '</span></div>';
+        renderDoctorError(doctorOut.errorMessage || 'Doctor check failed');
       }
 
-      const scanBanner = document.getElementById('scan-banner');
-      const scanPill = document.getElementById('scan-pill');
       if (scanOut.ok && scanOut.payload && scanOut.payload.data) {
-        const findings = scanOut.payload.data.findings || [];
-        document.getElementById('scan-files').textContent = scanOut.payload.data.filesScanned + ' files';
-        document.getElementById('scan-findings-count').textContent = String(findings.length);
-        if (scanOut.payload.ok) {
-          scanBanner.className = 'scan-banner';
-          document.getElementById('scan-status-title').textContent = '0 findings';
-          document.getElementById('scan-status-sub').textContent = 'No leaked tokens or .env secrets detected';
-          scanPill.className = 'pill pill-emerald';
-          scanPill.textContent = 'CLEAN';
-        } else {
-          scanBanner.className = 'scan-banner flagged';
-          document.getElementById('scan-status-title').textContent = findings.length + ' finding(s) flagged';
-          document.getElementById('scan-status-sub').textContent = findings[0]
-            ? (findings[0].file + ':' + findings[0].line + ' (' + findings[0].rule + ')')
-            : 'Findings detected';
-          scanPill.className = 'pill pill-rose';
-          scanPill.textContent = 'ALERT';
-        }
+        renderScanSuccess(scanOut.payload);
       } else if (!scanOut.ok) {
-        scanBanner.className = 'scan-banner flagged';
-        document.getElementById('scan-status-title').textContent = scanOut.errorTitle || 'Scan error';
-        document.getElementById('scan-status-sub').textContent = scanOut.errorMessage || 'Unable to run secret scan';
-        scanPill.className = 'pill pill-rose';
-        scanPill.textContent = scanOut.errorCode || 'ERROR';
+        renderScanError(scanOut.errorMessage || 'Unable to run secret scan');
+      }
+    }
+
+    function syncWorkspaceToToolForms() {
+      const ws = getWorkspace();
+      for (const tool of discoveredTools) {
+        const props = (tool && tool.inputSchema && tool.inputSchema.properties) || {};
+        if (Object.prototype.hasOwnProperty.call(props, 'path')) {
+          const state = getFormState(tool);
+          state.path = ws;
+        }
+      }
+      const activeTool = getToolByName(activeToolName);
+      if (activeTool) {
+        renderToolForm(activeTool);
       }
     }
 
@@ -2084,11 +2349,21 @@ ${SYNCED_TOKENS_CSS}
       const args = props.path && path ? { path } : {};
 
       const outcome = await runTool(tool.name, args);
-      const header = '$ super ' + cmdLabel + (jsonMode ? ' --json' : '') + '\\n\\n';
+      const pathArg = props.path && path ? (' --path ' + path) : '';
+      const cmdLine = 'super ' + cmdLabel + pathArg + (jsonMode ? ' --json' : '');
+      const header = '$ ' + cmdLine + '\\n\\n';
 
       if (!outcome.ok) {
-        showErrorPanel('cli', outcome.errorTitle || 'CLI Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Command failed');
-        cliOutputEl.textContent = header + 'Error: ' + (outcome.errorMessage || 'Request failed');
+        const errMsg = outcome.errorMessage || 'Request failed';
+        showErrorPanel('cli', outcome.errorTitle || 'CLI Error', outcome.errorCode || 'ERROR', errMsg);
+        if (jsonMode) {
+          cliOutputEl.textContent = header + JSON.stringify({ ok: false, error: errMsg }, null, 2);
+        } else {
+          cliOutputEl.innerHTML =
+            '<span class="cli-cmd-line"><span class="cli-prompt">$</span> ' + escapeHtmlClient(cmdLine) + '</span>' +
+            '<span class="cli-error-line">Error: ' + escapeHtmlClient(errMsg) + '</span>' +
+            '<span class="cli-exit-line">Exit code: 1</span>';
+        }
         return;
       }
 
@@ -2096,6 +2371,34 @@ ${SYNCED_TOKENS_CSS}
       cliOutputEl.textContent = header + (jsonMode
         ? JSON.stringify(result, null, 2)
         : (result.summary + '\\n\\n' + JSON.stringify(result.data, null, 2)));
+    }
+
+    async function runAllChecks() {
+      if (isRunningAll) return;
+      isRunningAll = true;
+      runAllBtn.disabled = true;
+      runAllBtn.setAttribute('aria-busy', 'true');
+      runAllIconEl.textContent = '⟳';
+      runAllLabelEl.textContent = 'Running…';
+      try {
+        syncWorkspaceToToolForms();
+        const tasks = [refreshOverview()];
+        if (discoveredTools.length > 0) {
+          tasks.push(runCliTab());
+          if (activeInspectorTab === 'tools') {
+            tasks.push(sendMcp());
+          } else if (activeResourceUri) {
+            tasks.push(readResource(activeResourceUri));
+          }
+        }
+        await Promise.all(tasks);
+      } finally {
+        isRunningAll = false;
+        runAllBtn.disabled = false;
+        runAllBtn.removeAttribute('aria-busy');
+        runAllIconEl.textContent = '▶';
+        runAllLabelEl.textContent = 'Run All Checks';
+      }
     }
 
     document.getElementById('json-toggle').addEventListener('click', (e) => {
@@ -2138,27 +2441,24 @@ ${SYNCED_TOKENS_CSS}
       void sendMcp();
     });
 
+    workspaceEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void runAllChecks();
+      }
+    });
+
     document.getElementById('refresh-resources-btn').addEventListener('click', () => {
       void loadResourcesList();
     });
 
-    document.getElementById('run-all-btn').addEventListener('click', async () => {
-      await refreshOverview();
-      await runCliTab();
-      if (activeInspectorTab === 'tools') {
-        await sendMcp();
-      } else if (activeResourceUri) {
-        await readResource(activeResourceUri);
-      }
+    runAllBtn.addEventListener('click', () => {
+      void runAllChecks();
     });
 
     async function bootstrap() {
-      const discovered = await discoverCapabilities();
-      await refreshOverview();
-      if (discovered && discoveredTools.length > 0) {
-        await runCliTab();
-        await sendMcp();
-      }
+      await discoverCapabilities();
+      await runAllChecks();
     }
 
     void bootstrap();
