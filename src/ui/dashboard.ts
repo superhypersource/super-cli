@@ -1184,6 +1184,10 @@ ${SYNCED_TOKENS_CSS}
     const IS_DEMO_MODE = MISSION_CONTROL_MODE === 'demo';
     ${demoScriptBlock}
 
+    const VIEW_STATE_STORAGE_KEY = 'super-cli.mission-control.view-state.v1';
+    const DEFAULT_FETCH_TIMEOUT_MS = 15000;
+    const SENSITIVE_FIELD_RE = /(secret|token|password|passwd|apikey|api_key|auth|credential|private_key|privatekey)/i;
+
     let rpcIdCounter = 1;
     let discoveredTools = [];
     let discoveredResources = [];
@@ -1193,8 +1197,76 @@ ${SYNCED_TOKENS_CSS}
     let editorMode = 'form';
     let jsonMode = false;
     let formStateByTool = Object.create(null);
+    let userEditedPathByTool = Object.create(null);
     let rawModified = false;
     let activeResourceUri = '';
+
+    const asyncFlows = {
+      sendMcp: { controller: null, seq: 0 },
+      loadResourcesList: { controller: null, seq: 0 },
+      readResource: { controller: null, seq: 0 },
+      refreshOverview: { controller: null, seq: 0 },
+      runCliTab: { controller: null, seq: 0 }
+    };
+
+    function beginAsyncFlow(flowName) {
+      const flow = asyncFlows[flowName];
+      if (flow.controller) {
+        flow.controller.abort();
+      }
+      const controller = new AbortController();
+      flow.controller = controller;
+      flow.seq += 1;
+      const seq = flow.seq;
+      return {
+        signal: controller.signal,
+        seq,
+        isCurrent: () => flow.seq === seq && !controller.signal.aborted,
+        finish: () => {
+          if (flow.controller === controller) {
+            flow.controller = null;
+          }
+        }
+      };
+    }
+
+    function createTimeoutFetchSignal(externalSignal, timeoutMs) {
+      const effectiveTimeout =
+        typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+          ? timeoutMs
+          : DEFAULT_FETCH_TIMEOUT_MS;
+      const controller = new AbortController();
+      let timedOut = false;
+
+      const onExternalAbort = () => {
+        controller.abort();
+      };
+
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+        } else {
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, effectiveTimeout);
+
+      return {
+        signal: controller.signal,
+        timeoutMs: effectiveTimeout,
+        isTimedOut: () => timedOut,
+        cleanup: () => {
+          clearTimeout(timer);
+          if (externalSignal) {
+            externalSignal.removeEventListener('abort', onExternalAbort);
+          }
+        }
+      };
+    }
 
     const workspaceEl = document.getElementById('workspace-path');
     const cliTabsEl = document.getElementById('cli-cmd-tabs');
@@ -1232,6 +1304,174 @@ ${SYNCED_TOKENS_CSS}
 
     function getWorkspace() {
       return workspaceEl.value.trim();
+    }
+
+    function sanitizeFormStateForStorage() {
+      const safe = {};
+      for (const [toolName, toolState] of Object.entries(formStateByTool)) {
+        if (!toolState || typeof toolState !== 'object') continue;
+        const cleanFields = {};
+        for (const [fieldKey, fieldVal] of Object.entries(toolState)) {
+          if (SENSITIVE_FIELD_RE.test(fieldKey)) continue;
+          if (typeof fieldVal === 'string' || typeof fieldVal === 'boolean' || typeof fieldVal === 'number') {
+            cleanFields[fieldKey] = fieldVal;
+          }
+        }
+        safe[toolName] = cleanFields;
+      }
+      return safe;
+    }
+
+    function persistViewState() {
+      const workspace = getWorkspace();
+      const snapshot = {
+        activeToolName,
+        activeCliToolName,
+        activeInspectorTab,
+        editorMode,
+        jsonMode: Boolean(jsonMode),
+        activeResourceUri,
+        workspace,
+        formStateByTool: sanitizeFormStateForStorage(),
+        userEditedPathByTool: { ...userEditedPathByTool }
+      };
+
+      try {
+        window.sessionStorage.setItem(VIEW_STATE_STORAGE_KEY, JSON.stringify(snapshot));
+      } catch {
+        // Ignore storage errors in restricted browser contexts.
+      }
+
+      try {
+        const params = new URLSearchParams();
+        if (activeInspectorTab) params.set('tab', activeInspectorTab);
+        if (editorMode) params.set('editor', editorMode);
+        if (activeToolName) params.set('tool', activeToolName);
+        if (activeCliToolName) params.set('cliTool', activeCliToolName);
+        if (jsonMode) params.set('json', '1');
+        if (activeResourceUri) params.set('resource', activeResourceUri);
+        if (workspace) params.set('workspace', workspace);
+        const nextHash = '#' + params.toString();
+        if (window.location.hash !== nextHash) {
+          if (window.history && typeof window.history.replaceState === 'function') {
+            window.history.replaceState(null, '', nextHash);
+          } else {
+            window.location.hash = nextHash;
+          }
+        }
+      } catch {
+        // Ignore hash update errors.
+      }
+    }
+
+    function restoreViewState() {
+      let stored = null;
+      try {
+        const raw = window.sessionStorage.getItem(VIEW_STATE_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            stored = parsed;
+          }
+        }
+      } catch {
+        stored = null;
+      }
+
+      if (stored) {
+        if (typeof stored.activeToolName === 'string') activeToolName = stored.activeToolName;
+        if (typeof stored.activeCliToolName === 'string') activeCliToolName = stored.activeCliToolName;
+        if (stored.activeInspectorTab === 'tools' || stored.activeInspectorTab === 'resources') {
+          activeInspectorTab = stored.activeInspectorTab;
+        }
+        if (stored.editorMode === 'form' || stored.editorMode === 'raw') {
+          editorMode = stored.editorMode;
+        }
+        if (typeof stored.jsonMode === 'boolean') jsonMode = stored.jsonMode;
+        if (typeof stored.activeResourceUri === 'string') activeResourceUri = stored.activeResourceUri;
+        if (typeof stored.workspace === 'string' && stored.workspace.trim()) {
+          workspaceEl.value = stored.workspace.trim();
+        }
+        if (stored.userEditedPathByTool && typeof stored.userEditedPathByTool === 'object') {
+          for (const [toolName, edited] of Object.entries(stored.userEditedPathByTool)) {
+            if (edited === true) userEditedPathByTool[toolName] = true;
+          }
+        }
+        if (stored.formStateByTool && typeof stored.formStateByTool === 'object') {
+          for (const [toolName, fields] of Object.entries(stored.formStateByTool)) {
+            if (!fields || typeof fields !== 'object') continue;
+            const restoredFields = Object.create(null);
+            for (const [k, v] of Object.entries(fields)) {
+              if (SENSITIVE_FIELD_RE.test(k)) continue;
+              restoredFields[k] = v;
+            }
+            formStateByTool[toolName] = restoredFields;
+          }
+        }
+      }
+
+      try {
+        const rawHash = window.location.hash ? window.location.hash.replace(/^#/, '') : '';
+        if (rawHash) {
+          const params = new URLSearchParams(rawHash);
+          const hashTab = params.get('tab');
+          if (hashTab === 'tools' || hashTab === 'resources') activeInspectorTab = hashTab;
+          const hashEditor = params.get('editor');
+          if (hashEditor === 'form' || hashEditor === 'raw') editorMode = hashEditor;
+          const hashTool = params.get('tool');
+          if (hashTool) activeToolName = hashTool;
+          const hashCliTool = params.get('cliTool');
+          if (hashCliTool) activeCliToolName = hashCliTool;
+          if (params.has('json')) {
+            jsonMode = params.get('json') === '1' || params.get('json') === 'true';
+          }
+          const hashResource = params.get('resource');
+          if (hashResource) activeResourceUri = hashResource;
+          const hashWorkspace = params.get('workspace');
+          if (hashWorkspace && hashWorkspace.trim()) {
+            workspaceEl.value = hashWorkspace.trim();
+          }
+        }
+      } catch {
+        // Ignore malformed hash parameters.
+      }
+
+      // Sync unedited cached path fields to the restored workspace path.
+      const restoredWs = getWorkspace();
+      for (const [toolName, state] of Object.entries(formStateByTool)) {
+        if (!state || !Object.prototype.hasOwnProperty.call(state, 'path')) continue;
+        if (!userEditedPathByTool[toolName]) {
+          state.path = restoredWs;
+        }
+      }
+
+      const jsonToggleEl = document.getElementById('json-toggle');
+      if (jsonToggleEl) {
+        jsonToggleEl.classList.toggle('active', jsonMode);
+      }
+      setEditorMode(editorMode, true);
+      setInspectorTab(activeInspectorTab, true);
+    }
+
+    function syncWorkspacePathToForms() {
+      const ws = getWorkspace();
+      for (const [toolName, state] of Object.entries(formStateByTool)) {
+        if (!state || !Object.prototype.hasOwnProperty.call(state, 'path')) continue;
+        if (userEditedPathByTool[toolName]) continue;
+        state.path = ws;
+      }
+      const activeTool = getToolByName(activeToolName);
+      if (activeTool && !userEditedPathByTool[activeTool.name]) {
+        const pathInput = mcpFormEl.querySelector('input[data-arg-name="path"]');
+        if (pathInput) {
+          pathInput.value = ws;
+          pathInput.placeholder = ws || 'Optional path';
+        }
+        if (!rawModified) {
+          syncRawEditorFromForm();
+        }
+      }
+      persistViewState();
     }
 
     function escapeHtmlClient(value) {
@@ -1279,20 +1519,70 @@ ${SYNCED_TOKENS_CSS}
       }
     }
 
-    async function postMcp(payload) {
+    async function postMcp(payload, options) {
+      const opts = options || {};
+      if (opts.signal && opts.signal.aborted) {
+        return {
+          ok: false,
+          httpStatus: 0,
+          aborted: true,
+          errorKind: 'aborted',
+          errorTitle: 'Request Cancelled',
+          errorCode: 'ABORTED',
+          errorMessage: 'Request was cancelled'
+        };
+      }
+
       if (IS_DEMO_MODE) {
         const json = await simulateDemoMcp(payload);
+        if (opts.signal && opts.signal.aborted) {
+          return {
+            ok: false,
+            httpStatus: 0,
+            aborted: true,
+            errorKind: 'aborted',
+            errorTitle: 'Request Cancelled',
+            errorCode: 'ABORTED',
+            errorMessage: 'Request was cancelled'
+          };
+        }
         return { ok: true, httpStatus: 200, json };
       }
 
+      const guard = createTimeoutFetchSignal(opts.signal, opts.timeoutMs);
       let res;
       try {
         res = await fetch('/api/mcp', {
           method: 'POST',
           headers: buildApiHeaders(),
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: guard.signal
         });
       } catch (err) {
+        const timedOut = guard.isTimedOut();
+        guard.cleanup();
+        if (timedOut) {
+          return {
+            ok: false,
+            httpStatus: 0,
+            timedOut: true,
+            errorKind: 'timeout',
+            errorTitle: 'Request Timeout',
+            errorCode: 'TIMEOUT',
+            errorMessage: 'MCP request timed out after ' + guard.timeoutMs + 'ms'
+          };
+        }
+        if ((opts.signal && opts.signal.aborted) || (err && err.name === 'AbortError')) {
+          return {
+            ok: false,
+            httpStatus: 0,
+            aborted: true,
+            errorKind: 'aborted',
+            errorTitle: 'Request Cancelled',
+            errorCode: 'ABORTED',
+            errorMessage: 'Request was cancelled'
+          };
+        }
         return {
           ok: false,
           httpStatus: 0,
@@ -1303,7 +1593,46 @@ ${SYNCED_TOKENS_CSS}
         };
       }
 
-      const rawText = await res.text();
+      let rawText;
+      try {
+        rawText = await res.text();
+      } catch (err) {
+        const timedOut = guard.isTimedOut();
+        guard.cleanup();
+        if (timedOut) {
+          return {
+            ok: false,
+            httpStatus: 0,
+            timedOut: true,
+            errorKind: 'timeout',
+            errorTitle: 'Request Timeout',
+            errorCode: 'TIMEOUT',
+            errorMessage: 'MCP response timed out after ' + guard.timeoutMs + 'ms'
+          };
+        }
+        if ((opts.signal && opts.signal.aborted) || (err && err.name === 'AbortError')) {
+          return {
+            ok: false,
+            httpStatus: 0,
+            aborted: true,
+            errorKind: 'aborted',
+            errorTitle: 'Request Cancelled',
+            errorCode: 'ABORTED',
+            errorMessage: 'Request was cancelled'
+          };
+        }
+        return {
+          ok: false,
+          httpStatus: 0,
+          errorKind: 'network',
+          errorTitle: 'Network Error',
+          errorCode: 'NETWORK',
+          errorMessage: err instanceof Error ? err.message : String(err)
+        };
+      } finally {
+        guard.cleanup();
+      }
+
       let parsed = null;
       try {
         parsed = rawText ? JSON.parse(rawText) : null;
@@ -1342,16 +1671,29 @@ ${SYNCED_TOKENS_CSS}
       return { ok: true, httpStatus: res.status, json: parsed };
     }
 
-    async function runTool(tool, args) {
+    async function runTool(tool, args, options) {
+      const opts = options || {};
+      if (opts.signal && opts.signal.aborted) {
+        return {
+          ok: false,
+          aborted: true,
+          errorTitle: 'Request Cancelled',
+          errorCode: 'ABORTED',
+          errorMessage: 'Request was cancelled'
+        };
+      }
+
       if (IS_DEMO_MODE) {
         return { ok: true, payload: simulateDemoTool(tool, args) };
       }
 
+      const guard = createTimeoutFetchSignal(opts.signal, opts.timeoutMs);
       try {
         const res = await fetch('/api/run', {
           method: 'POST',
           headers: buildApiHeaders(),
-          body: JSON.stringify({ tool, arguments: args })
+          body: JSON.stringify({ tool, arguments: args }),
+          signal: guard.signal
         });
         const text = await res.text();
         let data = null;
@@ -1370,12 +1712,32 @@ ${SYNCED_TOKENS_CSS}
         }
         return { ok: true, payload: data };
       } catch (err) {
+        if (guard.isTimedOut()) {
+          return {
+            ok: false,
+            timedOut: true,
+            errorTitle: 'Request Timeout',
+            errorCode: 'TIMEOUT',
+            errorMessage: 'Tool request timed out after ' + guard.timeoutMs + 'ms'
+          };
+        }
+        if ((opts.signal && opts.signal.aborted) || (err && err.name === 'AbortError')) {
+          return {
+            ok: false,
+            aborted: true,
+            errorTitle: 'Request Cancelled',
+            errorCode: 'ABORTED',
+            errorMessage: 'Request was cancelled'
+          };
+        }
         return {
           ok: false,
           errorTitle: 'Network Error',
           errorCode: 'NETWORK',
           errorMessage: err instanceof Error ? err.message : String(err)
         };
+      } finally {
+        guard.cleanup();
       }
     }
 
@@ -1401,8 +1763,21 @@ ${SYNCED_TOKENS_CSS}
 
     function getFormState(tool) {
       if (!tool) return {};
+      const defaults = getDefaultFormState(tool);
       if (!formStateByTool[tool.name]) {
-        formStateByTool[tool.name] = getDefaultFormState(tool);
+        formStateByTool[tool.name] = defaults;
+      } else {
+        for (const [k, v] of Object.entries(defaults)) {
+          if (!Object.prototype.hasOwnProperty.call(formStateByTool[tool.name], k)) {
+            formStateByTool[tool.name][k] = v;
+          }
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(defaults, 'path') &&
+          !userEditedPathByTool[tool.name]
+        ) {
+          formStateByTool[tool.name].path = getWorkspace();
+        }
       }
       return formStateByTool[tool.name];
     }
@@ -1499,6 +1874,7 @@ ${SYNCED_TOKENS_CSS}
           checkbox.addEventListener('change', () => {
             state[propName] = checkbox.checked;
             syncRawEditorFromForm();
+            persistViewState();
           });
 
           const textCol = document.createElement('div');
@@ -1563,7 +1939,11 @@ ${SYNCED_TOKENS_CSS}
           if (isRequired) input.required = true;
           input.addEventListener('input', () => {
             state[propName] = input.value;
+            if (propName === 'path') {
+              userEditedPathByTool[tool.name] = true;
+            }
             syncRawEditorFromForm();
+            persistViewState();
           });
 
           field.appendChild(labelRow);
@@ -1599,10 +1979,14 @@ ${SYNCED_TOKENS_CSS}
             const nextState = getDefaultFormState(tool);
             for (const [k, v] of Object.entries(parsed.params.arguments)) {
               nextState[k] = v;
+              if (k === 'path' && String(v) !== getWorkspace()) {
+                userEditedPathByTool[tool.name] = true;
+              }
             }
             formStateByTool[tool.name] = nextState;
             renderToolForm(tool);
             mcpReqEl.value = JSON.stringify(parsed, null, 2);
+            persistViewState();
           }
         }
       } catch {
@@ -1610,7 +1994,7 @@ ${SYNCED_TOKENS_CSS}
       }
     }
 
-    function setEditorMode(nextMode) {
+    function setEditorMode(nextMode, skipPersist) {
       editorMode = nextMode;
       document.getElementById('mode-form-btn').classList.toggle('active', nextMode === 'form');
       document.getElementById('mode-raw-btn').classList.toggle('active', nextMode === 'raw');
@@ -1621,9 +2005,10 @@ ${SYNCED_TOKENS_CSS}
       } else if (nextMode === 'raw' && !rawModified) {
         syncRawEditorFromForm();
       }
+      if (!skipPersist) persistViewState();
     }
 
-    function setInspectorTab(tab) {
+    function setInspectorTab(tab, skipPersist) {
       activeInspectorTab = tab;
       const toolsBtn = document.getElementById('inspector-tab-tools');
       const resBtn = document.getElementById('inspector-tab-resources');
@@ -1637,6 +2022,8 @@ ${SYNCED_TOKENS_CSS}
 
       toolsView.classList.toggle('hidden', tab !== 'tools');
       resView.classList.toggle('hidden', tab !== 'resources');
+
+      if (!skipPersist) persistViewState();
 
       if (tab === 'resources' && discoveredResources.length > 0 && !activeResourceUri) {
         void readResource(discoveredResources[0].uri);
@@ -1664,6 +2051,7 @@ ${SYNCED_TOKENS_CSS}
         btn.addEventListener('click', () => {
           activeCliToolName = tool.name;
           updateActiveCliTabStyle();
+          persistViewState();
           void runCliTab();
         });
         cliTabsEl.appendChild(btn);
@@ -1768,170 +2156,199 @@ ${SYNCED_TOKENS_CSS}
     }
 
     async function sendMcp() {
+      const req = beginAsyncFlow('sendMcp');
       const started = performance.now();
       hideErrorPanel('mcp');
 
-      let payload;
-      if (editorMode === 'form') {
-        const tool = getToolByName(activeToolName);
-        if (!tool) {
-          showErrorPanel('mcp', 'No Tool Selected', 'CLIENT', 'Select a discovered MCP tool before executing.');
-          return;
-        }
-        payload = {
-          jsonrpc: '2.0',
-          id: nextRpcId(),
-          method: 'tools/call',
-          params: {
-            name: tool.name,
-            arguments: buildArgumentsFromForm(tool)
+      try {
+        let payload;
+        if (editorMode === 'form') {
+          const tool = getToolByName(activeToolName);
+          if (!tool) {
+            showErrorPanel('mcp', 'No Tool Selected', 'CLIENT', 'Select a discovered MCP tool before executing.');
+            return;
           }
-        };
-        mcpReqEl.value = JSON.stringify(payload, null, 2);
-        rawModified = false;
-      } else {
-        try {
-          payload = JSON.parse(mcpReqEl.value);
-        } catch (err) {
-          mcpResStatusEl.className = 'pill pill-rose';
-          mcpResStatusEl.textContent = 'INVALID JSON';
-          showErrorPanel('mcp', 'Invalid JSON Payload', 'SYNTAX', err instanceof Error ? err.message : String(err));
-          mcpResEl.textContent = '';
+          payload = {
+            jsonrpc: '2.0',
+            id: nextRpcId(),
+            method: 'tools/call',
+            params: {
+              name: tool.name,
+              arguments: buildArgumentsFromForm(tool)
+            }
+          };
+          mcpReqEl.value = JSON.stringify(payload, null, 2);
+          rawModified = false;
+        } else {
+          try {
+            payload = JSON.parse(mcpReqEl.value);
+          } catch (err) {
+            mcpResStatusEl.className = 'pill pill-rose';
+            mcpResStatusEl.textContent = 'INVALID JSON';
+            showErrorPanel('mcp', 'Invalid JSON Payload', 'SYNTAX', err instanceof Error ? err.message : String(err));
+            mcpResEl.textContent = '';
+            return;
+          }
+        }
+
+        const outcome = await postMcp(payload, { signal: req.signal });
+        if (!req.isCurrent() || outcome.aborted) {
           return;
         }
+
+        const elapsed = (performance.now() - started).toFixed(1) + 'ms';
+        mcpLatencyEl.textContent = elapsed;
+
+        if (!outcome.ok) {
+          mcpResStatusEl.className = 'pill pill-rose';
+          mcpResStatusEl.textContent = outcome.errorCode || 'ERROR';
+          showErrorPanel('mcp', outcome.errorTitle || 'MCP Request Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Request failed');
+          mcpResEl.textContent = outcome.json
+            ? JSON.stringify(outcome.json, null, 2)
+            : (outcome.rawText || '');
+          return;
+        }
+
+        const json = outcome.json;
+        mcpResEl.textContent = JSON.stringify(json, null, 2);
+
+        if (json.error) {
+          const codeLabel = 'RPC ' + json.error.code;
+          mcpResStatusEl.className = 'pill pill-rose';
+          mcpResStatusEl.textContent = codeLabel;
+          showErrorPanel(
+            'mcp',
+            'JSON-RPC Error (' + json.error.code + ')',
+            codeLabel,
+            json.error.message || 'Unknown JSON-RPC error'
+          );
+          return;
+        }
+
+        if (json.result && json.result.isError === true) {
+          mcpResStatusEl.className = 'pill pill-rose';
+          mcpResStatusEl.textContent = 'isError: true';
+          showErrorPanel(
+            'mcp',
+            'Tool Execution Error',
+            'isError',
+            extractToolErrorMessage(json.result)
+          );
+          return;
+        }
+
+        mcpResStatusEl.className = IS_DEMO_MODE ? 'pill pill-amber' : 'pill pill-emerald';
+        mcpResStatusEl.textContent = IS_DEMO_MODE ? 'DEMO OK' : 'OK';
+      } finally {
+        req.finish();
       }
-
-      const outcome = await postMcp(payload);
-      const elapsed = (performance.now() - started).toFixed(1) + 'ms';
-      mcpLatencyEl.textContent = elapsed;
-
-      if (!outcome.ok) {
-        mcpResStatusEl.className = 'pill pill-rose';
-        mcpResStatusEl.textContent = outcome.errorCode || 'ERROR';
-        showErrorPanel('mcp', outcome.errorTitle || 'MCP Request Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Request failed');
-        mcpResEl.textContent = outcome.json
-          ? JSON.stringify(outcome.json, null, 2)
-          : (outcome.rawText || '');
-        return;
-      }
-
-      const json = outcome.json;
-      mcpResEl.textContent = JSON.stringify(json, null, 2);
-
-      if (json.error) {
-        const codeLabel = 'RPC ' + json.error.code;
-        mcpResStatusEl.className = 'pill pill-rose';
-        mcpResStatusEl.textContent = codeLabel;
-        showErrorPanel(
-          'mcp',
-          'JSON-RPC Error (' + json.error.code + ')',
-          codeLabel,
-          json.error.message || 'Unknown JSON-RPC error'
-        );
-        return;
-      }
-
-      if (json.result && json.result.isError === true) {
-        mcpResStatusEl.className = 'pill pill-rose';
-        mcpResStatusEl.textContent = 'isError: true';
-        showErrorPanel(
-          'mcp',
-          'Tool Execution Error',
-          'isError',
-          extractToolErrorMessage(json.result)
-        );
-        return;
-      }
-
-      mcpResStatusEl.className = IS_DEMO_MODE ? 'pill pill-amber' : 'pill pill-emerald';
-      mcpResStatusEl.textContent = IS_DEMO_MODE ? 'DEMO OK' : 'OK';
     }
 
     async function loadResourcesList() {
+      const req = beginAsyncFlow('loadResourcesList');
       hideErrorPanel('mcp-resource');
-      const outcome = await postMcp({
-        jsonrpc: '2.0',
-        id: nextRpcId(),
-        method: 'resources/list',
-        params: {}
-      });
+      try {
+        const outcome = await postMcp({
+          jsonrpc: '2.0',
+          id: nextRpcId(),
+          method: 'resources/list',
+          params: {}
+        }, { signal: req.signal });
 
-      if (!outcome.ok) {
-        showErrorPanel('mcp-resource', outcome.errorTitle || 'Resources Discovery Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Failed to list resources');
-        discoveredResources = [];
+        if (!req.isCurrent() || outcome.aborted) {
+          return;
+        }
+
+        if (!outcome.ok) {
+          showErrorPanel('mcp-resource', outcome.errorTitle || 'Resources Discovery Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Failed to list resources');
+          discoveredResources = [];
+          renderDiscoveredResources();
+          return;
+        }
+
+        if (outcome.json.error) {
+          showErrorPanel('mcp-resource', 'JSON-RPC Error (' + outcome.json.error.code + ')', 'RPC ' + outcome.json.error.code, outcome.json.error.message);
+          discoveredResources = [];
+          renderDiscoveredResources();
+          return;
+        }
+
+        discoveredResources = (outcome.json.result && Array.isArray(outcome.json.result.resources))
+          ? outcome.json.result.resources
+          : [];
         renderDiscoveredResources();
-        return;
+      } finally {
+        req.finish();
       }
-
-      if (outcome.json.error) {
-        showErrorPanel('mcp-resource', 'JSON-RPC Error (' + outcome.json.error.code + ')', 'RPC ' + outcome.json.error.code, outcome.json.error.message);
-        discoveredResources = [];
-        renderDiscoveredResources();
-        return;
-      }
-
-      discoveredResources = (outcome.json.result && Array.isArray(outcome.json.result.resources))
-        ? outcome.json.result.resources
-        : [];
-      renderDiscoveredResources();
     }
 
     async function readResource(uri) {
+      const req = beginAsyncFlow('readResource');
       activeResourceUri = uri;
+      persistViewState();
       renderDiscoveredResources();
       hideErrorPanel('mcp-resource');
       mcpResourceUriEl.textContent = uri;
 
       const started = performance.now();
-      const outcome = await postMcp({
-        jsonrpc: '2.0',
-        id: nextRpcId(),
-        method: 'resources/read',
-        params: { uri }
-      });
-      mcpResourceLatencyEl.textContent = (performance.now() - started).toFixed(1) + 'ms';
+      try {
+        const outcome = await postMcp({
+          jsonrpc: '2.0',
+          id: nextRpcId(),
+          method: 'resources/read',
+          params: { uri }
+        }, { signal: req.signal });
 
-      if (!outcome.ok) {
-        mcpResourceMimeEl.className = 'pill pill-rose';
-        mcpResourceMimeEl.textContent = outcome.errorCode || 'ERROR';
-        showErrorPanel('mcp-resource', outcome.errorTitle || 'Resource Read Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Failed to read resource');
-        mcpResourceContentEl.textContent = outcome.json ? JSON.stringify(outcome.json, null, 2) : (outcome.rawText || '');
-        return;
-      }
-
-      if (outcome.json.error) {
-        mcpResourceMimeEl.className = 'pill pill-rose';
-        mcpResourceMimeEl.textContent = 'RPC ' + outcome.json.error.code;
-        showErrorPanel('mcp-resource', 'JSON-RPC Error (' + outcome.json.error.code + ')', 'RPC ' + outcome.json.error.code, outcome.json.error.message);
-        mcpResourceContentEl.textContent = JSON.stringify(outcome.json, null, 2);
-        return;
-      }
-
-      const contents = (outcome.json.result && Array.isArray(outcome.json.result.contents))
-        ? outcome.json.result.contents
-        : [];
-      const first = contents[0];
-      if (!first) {
-        mcpResourceMimeEl.className = 'pill';
-        mcpResourceMimeEl.textContent = 'empty';
-        mcpResourceContentEl.textContent = JSON.stringify(outcome.json, null, 2);
-        return;
-      }
-
-      mcpResourceMimeEl.className = 'pill pill-cyan';
-      mcpResourceMimeEl.textContent = first.mimeType || 'text/plain';
-
-      if (first.mimeType === 'application/json' && typeof first.text === 'string') {
-        try {
-          mcpResourceContentEl.textContent = JSON.stringify(JSON.parse(first.text), null, 2);
+        if (!req.isCurrent() || outcome.aborted) {
           return;
-        } catch {
-          // fall through to raw text
         }
+
+        mcpResourceLatencyEl.textContent = (performance.now() - started).toFixed(1) + 'ms';
+
+        if (!outcome.ok) {
+          mcpResourceMimeEl.className = 'pill pill-rose';
+          mcpResourceMimeEl.textContent = outcome.errorCode || 'ERROR';
+          showErrorPanel('mcp-resource', outcome.errorTitle || 'Resource Read Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Failed to read resource');
+          mcpResourceContentEl.textContent = outcome.json ? JSON.stringify(outcome.json, null, 2) : (outcome.rawText || '');
+          return;
+        }
+
+        if (outcome.json.error) {
+          mcpResourceMimeEl.className = 'pill pill-rose';
+          mcpResourceMimeEl.textContent = 'RPC ' + outcome.json.error.code;
+          showErrorPanel('mcp-resource', 'JSON-RPC Error (' + outcome.json.error.code + ')', 'RPC ' + outcome.json.error.code, outcome.json.error.message);
+          mcpResourceContentEl.textContent = JSON.stringify(outcome.json, null, 2);
+          return;
+        }
+
+        const contents = (outcome.json.result && Array.isArray(outcome.json.result.contents))
+          ? outcome.json.result.contents
+          : [];
+        const first = contents[0];
+        if (!first) {
+          mcpResourceMimeEl.className = 'pill';
+          mcpResourceMimeEl.textContent = 'empty';
+          mcpResourceContentEl.textContent = JSON.stringify(outcome.json, null, 2);
+          return;
+        }
+
+        mcpResourceMimeEl.className = 'pill pill-cyan';
+        mcpResourceMimeEl.textContent = first.mimeType || 'text/plain';
+
+        if (first.mimeType === 'application/json' && typeof first.text === 'string') {
+          try {
+            mcpResourceContentEl.textContent = JSON.stringify(JSON.parse(first.text), null, 2);
+            return;
+          } catch {
+            // fall through to raw text
+          }
+        }
+        mcpResourceContentEl.textContent = typeof first.text === 'string'
+          ? first.text
+          : JSON.stringify(first, null, 2);
+      } finally {
+        req.finish();
       }
-      mcpResourceContentEl.textContent = typeof first.text === 'string'
-        ? first.text
-        : JSON.stringify(first, null, 2);
     }
 
     async function discoverCapabilities() {
@@ -2002,105 +2419,127 @@ ${SYNCED_TOKENS_CSS}
     }
 
     async function refreshOverview() {
+      const req = beginAsyncFlow('refreshOverview');
       const path = getWorkspace();
-      const [statusOut, doctorOut, scanOut] = await Promise.all([
-        runTool('super_status', {}),
-        runTool('super_doctor', path ? { path } : {}),
-        runTool('super_secret_scan', path ? { path } : {})
-      ]);
+      try {
+        const [statusOut, doctorOut, scanOut] = await Promise.all([
+          runTool('super_status', {}, { signal: req.signal }),
+          runTool('super_doctor', path ? { path } : {}, { signal: req.signal }),
+          runTool('super_secret_scan', path ? { path } : {}, { signal: req.signal })
+        ]);
 
-      if (statusOut.ok && statusOut.payload && statusOut.payload.data) {
-        const d = statusOut.payload.data;
-        document.getElementById('stat-node').textContent = d.nodeVersion;
-        document.getElementById('stat-platform').textContent = d.platform + '-' + d.arch;
-        document.getElementById('stat-backend').textContent = d.backend;
-        document.getElementById('backend-pill').textContent = d.backend;
-      } else if (!statusOut.ok) {
-        document.getElementById('stat-backend').textContent = 'ERROR';
-        document.getElementById('stat-backend').style.color = 'var(--rose)';
-      }
-
-      const doctorBadge = document.getElementById('doctor-badge');
-      const doctorList = document.getElementById('doctor-list');
-      if (doctorOut.ok && doctorOut.payload && doctorOut.payload.data) {
-        const checks = doctorOut.payload.data.checks || [];
-        const passed = checks.filter((c) => c.ok).length;
-        doctorBadge.textContent = passed + '/' + checks.length + ' checks passed';
-        doctorBadge.className = 'pill ' + (doctorOut.payload.ok ? 'pill-emerald' : 'pill-rose');
-
-        doctorList.innerHTML = checks.map((c) => (
-          '<div class="check-row">' +
-            '<span class="mono" style="color:' + (c.ok ? 'var(--emerald)' : 'var(--rose)') + '">' + (c.ok ? '✓ ' : '✕ ') + escapeHtmlClient(c.name) + '</span>' +
-            '<span class="mono" style="color:var(--text-secondary)">' + escapeHtmlClient(c.detail) + '</span>' +
-          '</div>'
-        )).join('');
-      } else if (!doctorOut.ok) {
-        doctorBadge.textContent = doctorOut.errorCode || 'ERROR';
-        doctorBadge.className = 'pill pill-rose';
-        doctorList.innerHTML = '<div class="check-row"><span class="mono" style="color:var(--rose)">✕ ' + escapeHtmlClient(doctorOut.errorMessage || 'Doctor failed') + '</span></div>';
-      }
-
-      const scanBanner = document.getElementById('scan-banner');
-      const scanPill = document.getElementById('scan-pill');
-      if (scanOut.ok && scanOut.payload && scanOut.payload.data) {
-        const findings = scanOut.payload.data.findings || [];
-        document.getElementById('scan-files').textContent = scanOut.payload.data.filesScanned + ' files';
-        document.getElementById('scan-findings-count').textContent = String(findings.length);
-        if (scanOut.payload.ok) {
-          scanBanner.className = 'scan-banner';
-          document.getElementById('scan-status-title').textContent = '0 findings';
-          document.getElementById('scan-status-sub').textContent = 'No leaked tokens or .env secrets detected';
-          scanPill.className = 'pill pill-emerald';
-          scanPill.textContent = 'CLEAN';
-        } else {
-          scanBanner.className = 'scan-banner flagged';
-          document.getElementById('scan-status-title').textContent = findings.length + ' finding(s) flagged';
-          document.getElementById('scan-status-sub').textContent = findings[0]
-            ? (findings[0].file + ':' + findings[0].line + ' (' + findings[0].rule + ')')
-            : 'Findings detected';
-          scanPill.className = 'pill pill-rose';
-          scanPill.textContent = 'ALERT';
+        if (!req.isCurrent() || statusOut.aborted || doctorOut.aborted || scanOut.aborted) {
+          return;
         }
-      } else if (!scanOut.ok) {
-        scanBanner.className = 'scan-banner flagged';
-        document.getElementById('scan-status-title').textContent = scanOut.errorTitle || 'Scan error';
-        document.getElementById('scan-status-sub').textContent = scanOut.errorMessage || 'Unable to run secret scan';
-        scanPill.className = 'pill pill-rose';
-        scanPill.textContent = scanOut.errorCode || 'ERROR';
+
+        if (statusOut.ok && statusOut.payload && statusOut.payload.data) {
+          const d = statusOut.payload.data;
+          document.getElementById('stat-node').textContent = d.nodeVersion;
+          document.getElementById('stat-platform').textContent = d.platform + '-' + d.arch;
+          document.getElementById('stat-backend').textContent = d.backend;
+          document.getElementById('backend-pill').textContent = d.backend;
+        } else if (!statusOut.ok) {
+          document.getElementById('stat-backend').textContent = 'ERROR';
+          document.getElementById('stat-backend').style.color = 'var(--rose)';
+        }
+
+        const doctorBadge = document.getElementById('doctor-badge');
+        const doctorList = document.getElementById('doctor-list');
+        if (doctorOut.ok && doctorOut.payload && doctorOut.payload.data) {
+          const checks = doctorOut.payload.data.checks || [];
+          const passed = checks.filter((c) => c.ok).length;
+          doctorBadge.textContent = passed + '/' + checks.length + ' checks passed';
+          doctorBadge.className = 'pill ' + (doctorOut.payload.ok ? 'pill-emerald' : 'pill-rose');
+
+          doctorList.innerHTML = checks.map((c) => (
+            '<div class="check-row">' +
+              '<span class="mono" style="color:' + (c.ok ? 'var(--emerald)' : 'var(--rose)') + '">' + (c.ok ? '✓ ' : '✕ ') + escapeHtmlClient(c.name) + '</span>' +
+              '<span class="mono" style="color:var(--text-secondary)">' + escapeHtmlClient(c.detail) + '</span>' +
+            '</div>'
+          )).join('');
+        } else if (!doctorOut.ok) {
+          doctorBadge.textContent = doctorOut.errorCode || 'ERROR';
+          doctorBadge.className = 'pill pill-rose';
+          doctorList.innerHTML = '<div class="check-row"><span class="mono" style="color:var(--rose)">✕ ' + escapeHtmlClient(doctorOut.errorMessage || 'Doctor failed') + '</span></div>';
+        }
+
+        const scanBanner = document.getElementById('scan-banner');
+        const scanPill = document.getElementById('scan-pill');
+        if (scanOut.ok && scanOut.payload && scanOut.payload.data) {
+          const findings = scanOut.payload.data.findings || [];
+          document.getElementById('scan-files').textContent = scanOut.payload.data.filesScanned + ' files';
+          document.getElementById('scan-findings-count').textContent = String(findings.length);
+          if (scanOut.payload.ok) {
+            scanBanner.className = 'scan-banner';
+            document.getElementById('scan-status-title').textContent = '0 findings';
+            document.getElementById('scan-status-sub').textContent = 'No leaked tokens or .env secrets detected';
+            scanPill.className = 'pill pill-emerald';
+            scanPill.textContent = 'CLEAN';
+          } else {
+            scanBanner.className = 'scan-banner flagged';
+            document.getElementById('scan-status-title').textContent = findings.length + ' finding(s) flagged';
+            document.getElementById('scan-status-sub').textContent = findings[0]
+              ? (findings[0].file + ':' + findings[0].line + ' (' + findings[0].rule + ')')
+              : 'Findings detected';
+            scanPill.className = 'pill pill-rose';
+            scanPill.textContent = 'ALERT';
+          }
+        } else if (!scanOut.ok) {
+          scanBanner.className = 'scan-banner flagged';
+          document.getElementById('scan-status-title').textContent = scanOut.errorTitle || 'Scan error';
+          document.getElementById('scan-status-sub').textContent = scanOut.errorMessage || 'Unable to run secret scan';
+          scanPill.className = 'pill pill-rose';
+          scanPill.textContent = scanOut.errorCode || 'ERROR';
+        }
+      } finally {
+        req.finish();
       }
     }
 
     async function runCliTab() {
+      const req = beginAsyncFlow('runCliTab');
       hideErrorPanel('cli');
-      const tool = getToolByName(activeCliToolName);
-      if (!tool) {
-        cliOutputEl.textContent = 'No tools available.';
-        return;
+      try {
+        const tool = getToolByName(activeCliToolName);
+        if (!tool) {
+          cliOutputEl.textContent = 'No tools available.';
+          return;
+        }
+
+        const cmdLabel = deriveCliCommandLabel(tool.name);
+        const path = getWorkspace();
+        const props = (tool.inputSchema && tool.inputSchema.properties) || {};
+        const args = props.path && path ? { path } : {};
+
+        const outcome = await runTool(tool.name, args, { signal: req.signal });
+        if (!req.isCurrent() || outcome.aborted) {
+          return;
+        }
+
+        const header = '$ super ' + cmdLabel + (jsonMode ? ' --json' : '') + '\\n\\n';
+
+        if (!outcome.ok) {
+          showErrorPanel('cli', outcome.errorTitle || 'CLI Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Command failed');
+          cliOutputEl.textContent = header + 'Error: ' + (outcome.errorMessage || 'Request failed');
+          return;
+        }
+
+        const result = outcome.payload;
+        cliOutputEl.textContent = header + (jsonMode
+          ? JSON.stringify(result, null, 2)
+          : (result.summary + '\\n\\n' + JSON.stringify(result.data, null, 2)));
+      } finally {
+        req.finish();
       }
-
-      const cmdLabel = deriveCliCommandLabel(tool.name);
-      const path = getWorkspace();
-      const props = (tool.inputSchema && tool.inputSchema.properties) || {};
-      const args = props.path && path ? { path } : {};
-
-      const outcome = await runTool(tool.name, args);
-      const header = '$ super ' + cmdLabel + (jsonMode ? ' --json' : '') + '\\n\\n';
-
-      if (!outcome.ok) {
-        showErrorPanel('cli', outcome.errorTitle || 'CLI Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Command failed');
-        cliOutputEl.textContent = header + 'Error: ' + (outcome.errorMessage || 'Request failed');
-        return;
-      }
-
-      const result = outcome.payload;
-      cliOutputEl.textContent = header + (jsonMode
-        ? JSON.stringify(result, null, 2)
-        : (result.summary + '\\n\\n' + JSON.stringify(result.data, null, 2)));
     }
+
+    workspaceEl.addEventListener('input', syncWorkspacePathToForms);
+    workspaceEl.addEventListener('change', syncWorkspacePathToForms);
 
     document.getElementById('json-toggle').addEventListener('click', (e) => {
       jsonMode = !jsonMode;
       e.currentTarget.classList.toggle('active', jsonMode);
+      persistViewState();
       void runCliTab();
     });
 
@@ -2127,6 +2566,7 @@ ${SYNCED_TOKENS_CSS}
     mcpSelectEl.addEventListener('change', () => {
       activeToolName = mcpSelectEl.value;
       renderToolForm(getToolByName(activeToolName));
+      persistViewState();
     });
 
     mcpFormEl.addEventListener('submit', (e) => {
@@ -2153,11 +2593,22 @@ ${SYNCED_TOKENS_CSS}
     });
 
     async function bootstrap() {
+      restoreViewState();
       const discovered = await discoverCapabilities();
       await refreshOverview();
       if (discovered && discoveredTools.length > 0) {
         await runCliTab();
-        await sendMcp();
+        if (activeInspectorTab === 'resources') {
+          const targetUri =
+            discoveredResources.some((r) => r.uri === activeResourceUri)
+              ? activeResourceUri
+              : (discoveredResources[0] ? discoveredResources[0].uri : '');
+          if (targetUri) {
+            await readResource(targetUri);
+          }
+        } else {
+          await sendMcp();
+        }
       }
     }
 

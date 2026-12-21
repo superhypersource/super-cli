@@ -28,9 +28,9 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 export const EXPECTED_MCP_PROTOCOL_VERSION = "2025-03-26";
 
 export interface MeshClientLike {
-  initialize(timeoutMs?: number): Promise<McpInitializeResult>;
-  ping(timeoutMs?: number): Promise<void>;
-  listTools(timeoutMs?: number): Promise<McpToolSpec[]>;
+  initialize(timeoutMs?: number, signal?: AbortSignal): Promise<McpInitializeResult>;
+  ping(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
+  listTools(timeoutMs?: number, signal?: AbortSignal): Promise<McpToolSpec[]>;
   callTool(
     name: string,
     args?: Record<string, unknown>,
@@ -113,8 +113,18 @@ export async function resolveNodeServerSpec(
       return null;
     }
 
-    default:
+    default: {
+      for (const rel of [
+        resolve(dir, "src", "mcp", "server.ts"),
+        resolve(dir, "src", "mcp.js"),
+        resolve(dir, "mcp", "server.ts"),
+      ]) {
+        if (await fileExists(rel)) {
+          return { command: process.execPath, args: [rel], cwd: dir };
+        }
+      }
       return null;
+    }
   }
 }
 
@@ -143,7 +153,7 @@ export async function probeMeshNode(
     if (options.signal?.aborted) {
       throw new Error("Probe aborted");
     }
-    const init = await client.initialize(timeoutMs);
+    const init = await client.initialize(timeoutMs, options.signal);
     if (init.protocolVersion !== EXPECTED_MCP_PROTOCOL_VERSION) {
       return {
         attempted: true,
@@ -156,8 +166,8 @@ export async function probeMeshNode(
       };
     }
 
-    await client.ping(timeoutMs);
-    const tools = await client.listTools(timeoutMs);
+    await client.ping(timeoutMs, options.signal);
+    const tools = await client.listTools(timeoutMs, options.signal);
     const hasToolsCap = Boolean(init.capabilities && typeof init.capabilities.tools === "object");
     const hasLoggingCap = Boolean(init.capabilities && typeof init.capabilities.logging === "object");
 

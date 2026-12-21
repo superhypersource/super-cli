@@ -4,6 +4,34 @@
 
 export type RuntimeBackendId = "phase1-ts" | "phase2-rust";
 
+export type TerminationReason =
+  | "completed"
+  | "timed_out"
+  | "aborted"
+  | "budget_exceeded"
+  | "failed";
+
+export interface ExecutionBudget {
+  timeoutMs?: number;
+  maxBuffer?: number;
+  signal?: AbortSignal;
+  maxDepth?: number;
+  maxFiles?: number;
+}
+
+export interface CommandRunnerOptions {
+  timeoutMs?: number;
+  maxBuffer?: number;
+  signal?: AbortSignal;
+}
+
+export interface CommandRunnerResult {
+  stdout: string;
+  stderr: string;
+  terminationReason?: TerminationReason;
+  error?: string;
+}
+
 export interface RuntimeInfo {
   name: string;
   version: string;
@@ -27,6 +55,8 @@ export interface SecretScanReport {
   filesScanned: number;
   findings: SecretFinding[];
   passed: boolean;
+  truncated?: boolean;
+  terminationReason?: TerminationReason;
 }
 
 export interface DoctorCheck {
@@ -159,15 +189,20 @@ export interface MeshOrchestrationResult {
 
 export interface VerifyReport {
   targetDir: string;
-  doctor: DoctorReport;
-  secretScan: SecretScanReport;
-  mesh: MeshReport;
+  doctor: DoctorReport | null;
+  secretScan: SecretScanReport | null;
+  mesh: MeshReport | null;
+  terminationReason: TerminationReason;
+  error?: string;
 }
 
 export interface RuntimeBackend {
   readonly id: RuntimeBackendId;
   getInfo(cwd: string): RuntimeInfo;
-  scanSecrets(targetDir: string): Promise<SecretScanReport>;
+  scanSecrets(
+    targetDir: string,
+    options?: Pick<ExecutionBudget, "maxDepth" | "maxFiles" | "signal">,
+  ): Promise<SecretScanReport>;
 }
 
 export interface ToolJsonSchema {
@@ -201,7 +236,8 @@ export interface ToolContext {
     cmd: string,
     args: string[],
     cwd?: string,
-  ) => Promise<{ stdout: string; stderr: string }>;
+    options?: CommandRunnerOptions,
+  ) => Promise<CommandRunnerResult>;
 }
 
 export interface ToolExecutionResult {

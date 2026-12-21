@@ -9,6 +9,7 @@ import type {
   DoctorReport,
   MeshNodeReport,
   MeshOrchestrationStep,
+  TerminationReason,
   ToolContext,
   ToolExecutionResult,
 } from "../types.ts";
@@ -44,6 +45,8 @@ const ROLE_MAP: Record<string, { role: string; powers: string[]; mcpEntry: strin
 const KNOWN_ORG_REPOS = ["super-cli", "repostitch", "hypergit", "devstack-box"] as const;
 const DEFAULT_MCP_ENTRIES = ["src/mcp/server.ts", "src/mcp.js", "mcp/server.ts"] as const;
 const MESH_IGNORED_DIRS = new Set([".agents", ".agent", "_agents", ".git", "node_modules"]);
+export const DEFAULT_MAX_PARENT_CLIMB = 16;
+export const DEFAULT_VERIFY_TIMEOUT_MS = 30_000;
 
 async function pathExists(targetPath: string): Promise<boolean> {
   try {
@@ -77,18 +80,24 @@ async function isRepositoryRoot(dir: string): Promise<boolean> {
   return checks.some(Boolean);
 }
 
-async function resolveActiveRepoRoot(startDir: string): Promise<string> {
-  let current = resolve(startDir);
-  while (true) {
+export async function resolveActiveRepoRoot(
+  startDir: string,
+  maxClimb: number = DEFAULT_MAX_PARENT_CLIMB,
+): Promise<string> {
+  const limit = Number.isInteger(maxClimb) && maxClimb >= 0 ? maxClimb : DEFAULT_MAX_PARENT_CLIMB;
+  const resolvedStart = resolve(startDir);
+  let current = resolvedStart;
+  for (let climbed = 0; climbed <= limit; climbed += 1) {
     if (await isRepositoryRoot(current)) {
       return current;
     }
     const parent = dirname(current);
     if (parent === current) {
-      return resolve(startDir);
+      return resolvedStart;
     }
     current = parent;
   }
+  return resolvedStart;
 }
 
 async function hasKnownOrgRepoChildren(dir: string): Promise<boolean> {
@@ -262,17 +271,38 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           type: "string",
           description: "Target directory to scan for accidental secrets (defaults to current working directory).",
         },
+        maxDepth: {
+          type: "number",
+          description: "Maximum directory recursion depth (default: 16).",
+        },
+        maxFiles: {
+          type: "number",
+          description: "Maximum number of files to scan before bounding the report (default: 10000).",
+        },
       },
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const report = await ctx.backend.scanSecrets(targetDir);
+      const maxDepth =
+        typeof args.maxDepth === "number" && Number.isInteger(args.maxDepth) && args.maxDepth >= 0
+          ? args.maxDepth
+          : undefined;
+      const maxFiles =
+        typeof args.maxFiles === "number" && Number.isInteger(args.maxFiles) && args.maxFiles >= 0
+          ? args.maxFiles
+          : undefined;
+      const report = await ctx.backend.scanSecrets(targetDir, {
+        maxDepth,
+        maxFiles,
+        signal: ctx.signal,
+      });
+      const boundedNote = report.truncated ? ", truncated" : "";
       return {
         ok: report.passed,
         summary: report.passed
-          ? `Secret scan passed (${report.filesScanned} files scanned, 0 findings)`
-          : `Secret scan flagged ${report.findings.length} finding(s) across ${report.filesScanned} files`,
+          ? `Secret scan passed (${report.filesScanned} files scanned, 0 findings${boundedNote})`
+          : `Secret scan flagged ${report.findings.length} finding(s) across ${report.filesScanned} files${boundedNote}`,
         data: report,
       };
     },
@@ -511,28 +541,109 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           type: "string",
           description: "Optional super-oss organization root for mesh verification.",
         },
+        timeoutMs: {
+          type: "number",
+          description: "Shared wall-clock timeout in milliseconds for verification checks (default: 30000).",
+        },
       },
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const targetDir = resolveTargetDir(args.path, ctx.cwd);
-      const [doctor, secretScan, mesh] = await Promise.all([
-        executeCoreTool("super_doctor", { path: targetDir }, ctx),
-        executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
-        executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, ctx),
-      ]);
+      const timeoutMs =
+        typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0
+          ? args.timeoutMs
+          : DEFAULT_VERIFY_TIMEOUT_MS;
 
-      const allPassed = doctor.ok && secretScan.ok && mesh.ok;
-      return {
-        ok: allPassed,
-        summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: ${doctor.summary} | ${secretScan.summary} | ${mesh.summary}`,
-        data: {
-          targetDir,
-          doctor: doctor.data,
-          secretScan: secretScan.data,
-          mesh: mesh.data,
-        },
+      const controller = new AbortController();
+      let timedOut = false;
+      const onExternalAbort = () => {
+        controller.abort(ctx.signal?.reason ?? new Error("Verification aborted"));
       };
+      if (ctx.signal?.aborted) {
+        return {
+          ok: false,
+          summary: `Verify ABORTED in ${targetDir}`,
+          data: {
+            targetDir,
+            doctor: null,
+            secretScan: null,
+            mesh: null,
+            terminationReason: "aborted" as TerminationReason,
+            error: "Verification aborted before execution",
+          },
+        };
+      }
+      ctx.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+      const timeoutHandle = setTimeout(() => {
+        timedOut = true;
+        const err = new Error(`Verification timed out after ${timeoutMs}ms`);
+        err.name = "TimeoutError";
+        controller.abort(err);
+      }, timeoutMs);
+
+      const verifyCtx: ToolContext = { ...ctx, signal: controller.signal };
+
+      try {
+        const abortPromise = new Promise<never>((_, reject) => {
+          const onAbort = () => {
+            const reason = controller.signal.reason;
+            reject(reason instanceof Error ? reason : new Error(String(reason ?? "Verification aborted")));
+          };
+          if (controller.signal.aborted) {
+            onAbort();
+          } else {
+            controller.signal.addEventListener("abort", onAbort, { once: true });
+          }
+        });
+
+        const [doctor, secretScan, mesh] = await Promise.race([
+          Promise.all([
+            executeCoreTool("super_doctor", { path: targetDir }, verifyCtx),
+            executeCoreTool("super_secret_scan", { path: targetDir }, verifyCtx),
+            executeCoreTool("super_mesh", args.orgRoot ? { path: args.orgRoot } : {}, verifyCtx),
+          ]),
+          abortPromise,
+        ]);
+
+        const scanData = secretScan.data as { truncated?: boolean } | undefined;
+        const terminationReason: TerminationReason = scanData?.truncated ? "budget_exceeded" : "completed";
+        const allPassed = doctor.ok && secretScan.ok && mesh.ok;
+        return {
+          ok: allPassed,
+          summary: `Verify ${allPassed ? "PASSED" : "FAILED"}: ${doctor.summary} | ${secretScan.summary} | ${mesh.summary}`,
+          data: {
+            targetDir,
+            doctor: doctor.data,
+            secretScan: secretScan.data,
+            mesh: mesh.data,
+            terminationReason,
+          },
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const terminationReason: TerminationReason = timedOut
+          ? "timed_out"
+          : controller.signal.aborted
+            ? "aborted"
+            : "failed";
+        return {
+          ok: false,
+          summary: `Verify ${terminationReason.toUpperCase()}: ${message}`,
+          data: {
+            targetDir,
+            doctor: null,
+            secretScan: null,
+            mesh: null,
+            terminationReason,
+            error: message,
+          },
+        };
+      } finally {
+        clearTimeout(timeoutHandle);
+        ctx.signal?.removeEventListener("abort", onExternalAbort);
+      }
     },
   },
   {
@@ -567,6 +678,14 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         execute: {
           type: "boolean",
           description: "When true, execute gh search/fork and devstack-box generation; otherwise return dry-run plan.",
+        },
+        resume: {
+          type: "boolean",
+          description: "When true, resume from the last completed stage checkpoint in the output directory.",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Per-command subprocess timeout in milliseconds (default: 30000).",
         },
       },
       additionalProperties: false,
@@ -615,6 +734,11 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       }
 
       const requestedExecute = Boolean(args.execute);
+      const requestedResume = Boolean(args.resume);
+      const requestedTimeoutMs =
+        typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0
+          ? args.timeoutMs
+          : undefined;
 
       let forgeReport: Awaited<ReturnType<typeof runForgePipeline>>;
       try {
@@ -626,6 +750,11 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             outDir: validatedOutDir,
             orgRoot,
             execute: requestedExecute,
+            resume: requestedResume,
+            budget: {
+              timeoutMs: requestedTimeoutMs,
+              signal: ctx.signal,
+            },
           },
           ctx.commandRunner,
         );
@@ -637,8 +766,17 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
           data: {
             mode: requestedExecute ? "executed" : "dry-run",
             sector: typeof args.sector === "string" ? args.sector : "retail",
+            terminationReason: "failed" as TerminationReason,
             error: message,
           },
+        };
+      }
+
+      if (forgeReport.terminationReason !== "completed") {
+        return {
+          ok: false,
+          summary: `Forge [${forgeReport.terminationReason}] (${forgeReport.sector.id}) -> ${forgeReport.error ?? "stopped before completion"}`,
+          data: forgeReport,
         };
       }
 
