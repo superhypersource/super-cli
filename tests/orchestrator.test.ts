@@ -268,7 +268,7 @@ test("orchestrator executes live multi-repo tool chain and super_mesh --probe ve
       traceId: "trace-live-chain",
       steps,
     },
-    makeCtx(superCliRoot),
+    makeCtx(orgRoot),
   );
 
   assert.equal(runRes.ok, true, `Expected live multi-repo chain to succeed: ${runRes.summary}`);
@@ -290,7 +290,7 @@ test("orchestrator executes live multi-repo tool chain and super_mesh --probe ve
     const probeRes = await executeCoreTool(
       "super_mesh",
       { path: orgRoot, probe: true },
-      makeCtx(superCliRoot),
+      makeCtx(orgRoot),
     );
     assert.equal(probeRes.ok, true, `Expected live mesh probe to pass: ${probeRes.summary}`);
     const meshData = probeRes.data as {

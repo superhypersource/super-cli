@@ -192,6 +192,7 @@ export interface McpLogEntry {
 export interface ToolContext {
   cwd: string;
   backend: RuntimeBackend;
+  allowParentOrgDiscovery?: boolean;
   signal?: AbortSignal;
   emitProgress?: (update: McpProgressUpdate) => void;
   emitLog?: (entry: McpLogEntry) => void;

@@ -10,7 +10,7 @@ import {
   runForgePipeline,
 } from "../src/core/forge.ts";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
-import { executeCoreTool } from "../src/core/tools.ts";
+import { executeCoreTool, PathContainmentError } from "../src/core/tools.ts";
 
 async function seedRepoFixture(
   repoDir: string,
@@ -132,9 +132,27 @@ test("CLI forge and verify commands emit valid JSON reports in standalone and mu
       seedRepoFixture(devstackDir, { mcpEntry: "src/mcp.js" }),
     ]);
 
+    // By default, forge stays contained inside cliRepoDir and does not traverse to dirname(cwd).
+    const containedOut: string[] = [];
+    const containedCode = await runCli(
+      ["forge", "--sector", "healthcare", "--brand", "CarePlus", "--json"],
+      {
+        cwd: cliRepoDir,
+        stdout: (line) => containedOut.push(line),
+        stderr: () => {},
+      },
+    );
+    assert.equal(containedCode, 0);
+    const containedPayload = JSON.parse(containedOut.join("\n"));
+    assert.equal(containedPayload.ok, true);
+    assert.equal(containedPayload.data.verification.doctor.healthy, true);
+    assert.equal(containedPayload.data.verification.mesh.mode, "standalone");
+    assert.equal(containedPayload.data.verification.mesh.mcpReadyCount, 1);
+
+    // With explicit trusted CLI opt-in (--allow-parent-org), forge discovers sibling devstack-box.
     const multiOut: string[] = [];
     const multiCode = await runCli(
-      ["forge", "--sector", "healthcare", "--brand", "CarePlus", "--json"],
+      ["forge", "--sector", "healthcare", "--brand", "CarePlus", "--allow-parent-org", "--json"],
       {
         cwd: cliRepoDir,
         stdout: (line) => multiOut.push(line),
@@ -399,42 +417,50 @@ test("super_forge tool blocks out and path escaping the active workspace", async
     };
 
     const escapedOutTarget = join(outside, "created-by-escape");
-    const outTraversalRes = await executeCoreTool(
-      "super_forge",
-      { out: "../outside/created-by-escape", execute: true },
-      ctx,
+    await assert.rejects(
+      () =>
+        executeCoreTool(
+          "super_forge",
+          { out: "../outside/created-by-escape", execute: true },
+          ctx,
+        ),
+      (err: unknown) => err instanceof PathContainmentError && err.code === "PATH_CONTAINMENT_ERROR",
     );
-    assert.equal(outTraversalRes.ok, false);
-    assert.match(outTraversalRes.summary, /Validation error/i);
     await assert.rejects(() => access(escapedOutTarget), "Escaped out dir must not be created");
 
-    const outSymlinkRes = await executeCoreTool(
-      "super_forge",
-      { out: "escape-link/created-via-symlink", execute: true },
-      ctx,
+    await assert.rejects(
+      () =>
+        executeCoreTool(
+          "super_forge",
+          { out: "escape-link/created-via-symlink", execute: true },
+          ctx,
+        ),
+      (err: unknown) => err instanceof PathContainmentError && err.code === "PATH_CONTAINMENT_ERROR",
     );
-    assert.equal(outSymlinkRes.ok, false);
-    assert.match(outSymlinkRes.summary, /Validation error/i);
     await assert.rejects(
       () => access(join(outside, "created-via-symlink")),
       "Symlink-escaped out dir must not be created",
     );
 
-    const pathTraversalRes = await executeCoreTool(
-      "super_forge",
-      { path: "../outside", execute: false },
-      ctx,
+    await assert.rejects(
+      () =>
+        executeCoreTool(
+          "super_forge",
+          { path: "../outside", execute: false },
+          ctx,
+        ),
+      (err: unknown) => err instanceof PathContainmentError && err.code === "PATH_CONTAINMENT_ERROR",
     );
-    assert.equal(pathTraversalRes.ok, false);
-    assert.match(pathTraversalRes.summary, /Validation error/i);
 
-    const pathSymlinkRes = await executeCoreTool(
-      "super_forge",
-      { path: "escape-link", execute: false },
-      ctx,
+    await assert.rejects(
+      () =>
+        executeCoreTool(
+          "super_forge",
+          { path: "escape-link", execute: false },
+          ctx,
+        ),
+      (err: unknown) => err instanceof PathContainmentError && err.code === "PATH_CONTAINMENT_ERROR",
     );
-    assert.equal(pathSymlinkRes.ok, false);
-    assert.match(pathSymlinkRes.summary, /Validation error/i);
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }

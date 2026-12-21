@@ -7,10 +7,14 @@ import test from "node:test";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
 import { handleMcpMessage, MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 
-function makeContext(cwd = resolve(import.meta.dirname, "..")) {
+function makeContext(
+  cwd = resolve(import.meta.dirname, ".."),
+  options: { allowParentOrgDiscovery?: boolean } = {},
+) {
   return {
     cwd,
     backend: createRuntimeBackend(),
+    allowParentOrgDiscovery: options.allowParentOrgDiscovery,
   };
 }
 
@@ -157,7 +161,29 @@ test("MCP tools/call executes super_mesh across isolated multi-node org fixtures
       seedRepoFixture(join(multiOrgDir, "devstack-box"), { mcpEntry: "src/mcp.js" }),
     ]);
 
-    const ctx = makeContext(join(multiOrgDir, "super-cli"));
+    // Without allowParentOrgDiscovery, super_mesh stays confined to cwd and does not scan parent siblings.
+    const containedCtx = makeContext(join(multiOrgDir, "super-cli"));
+    const containedRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 40,
+        method: "tools/call",
+        params: { name: "super_mesh", arguments: {} },
+      },
+      containedCtx,
+    );
+    assert.ok(containedRes && containedRes.result);
+    const containedData = containedRes.result as { isError: boolean; content: Array<{ text: string }> };
+    const containedParsed = JSON.parse(containedData.content[0].text) as {
+      ok: boolean;
+      data: { mode: string; nodeCount: number };
+    };
+    assert.equal(containedParsed.ok, true);
+    assert.equal(containedParsed.data.mode, "standalone");
+    assert.equal(containedParsed.data.nodeCount, 1);
+
+    // With explicit allowParentOrgDiscovery opt-in, super_mesh discovers sibling org repos in parent.
+    const ctx = makeContext(join(multiOrgDir, "super-cli"), { allowParentOrgDiscovery: true });
     const callRes = await handleMcpMessage(
       {
         jsonrpc: "2.0",
@@ -317,7 +343,7 @@ test("MCP stdio conformance: initialize, ping, malformed frames, invalid args, m
       method: "tools/call",
       params: {
         name: "super_secret_scan",
-        arguments: { path: "/nonexistent-super-cli-stdio-path" },
+        arguments: { path: "__nonexistent_super_cli_stdio_path__" },
       },
     }),
     JSON.stringify({
