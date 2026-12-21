@@ -11,7 +11,7 @@
     "start": "node ./src/cli.ts",
     "mcp": "node ./src/cli.ts mcp",
     "ui": "node ./src/cli.ts ui",
-    "test": "node --test tests/*.test.ts",
+    "test": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci-test-reporter.mjs --test-reporter-destination=stdout tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "doctor": "node ./src/cli.ts doctor",
     "scan": "node ./src/cli.ts scan"
