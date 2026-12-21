@@ -70,6 +70,10 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
     assert.ok(html.includes("MCP JSON-RPC 2.0 Inspector"));
     assert.ok(html.includes("--shs-color-surface-void"));
     assert.ok(html.includes("--bg-void: var(--shs-color-surface-void)"));
+    assert.ok(html.includes("--shs-focus-ring-width: 2px;"));
+    assert.ok(html.includes(":focus-visible"));
+    assert.ok(html.includes("@media (prefers-reduced-motion: reduce)"));
+    assert.equal(html.includes("outline: none;"), false);
 
     const csrfToken = extractCsrfToken(html);
     assert.match(csrfToken, /^[a-f0-9]{64}$/);
