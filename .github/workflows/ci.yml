@@ -24,7 +24,7 @@ jobs:
       cache-npm: true
       typecheck-command: 'npm run typecheck'
       test-command: 'npm test'
-      extra-verify-command: 'node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null'
+      extra-verify-command: 'node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null && node scripts/check-typography-floor.mjs'
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
