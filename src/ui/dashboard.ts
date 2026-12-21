@@ -12,6 +12,7 @@ const SYNCED_TOKENS_CSS = readFileSync(
   new URL("../../design/tokens.css", import.meta.url),
   "utf8"
 );
+const DASHBOARD_CSS_URL = new URL("./dashboard.css", import.meta.url);
 
 function escapeHtml(input: string): string {
   return input
@@ -172,7 +173,7 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
           jsonrpc: '2.0',
           id,
           result: {
-            protocolVersion: '2024-11-05',
+            protocolVersion: '2025-03-26',
             capabilities: { tools: {}, resources: {} },
             serverInfo: { name: '${cliName}', version: '${cliVersion}' }
           }
@@ -235,6 +236,7 @@ export function renderMissionControlHtml(
   const isDemo = mode === "demo";
   const safeWorkspace = escapeHtml(defaultWorkspace);
   const safeTitle = escapeHtml(`${CLI_NAME} v${CLI_VERSION}`);
+  const dashboardCss = readFileSync(DASHBOARD_CSS_URL, "utf8");
   const safeCsrfToken = escapeHtml(options?.csrfToken ?? "");
   const demoScriptBlock = isDemo ? buildDemoRuntimeScript(CLI_NAME, CLI_VERSION) : "";
 
@@ -259,709 +261,7 @@ export function renderMissionControlHtml(
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
 ${SYNCED_TOKENS_CSS}
-
-    *, *::before, *::after { box-sizing: border-box; }
-
-    html, body {
-      margin: 0;
-      padding: 0;
-      min-height: 100vh;
-      background: var(--bg-void);
-      color: var(--text);
-      font-family: var(--font-sans);
-      font-size: 13px;
-      line-height: 1.45;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    button, input, select, textarea {
-      font-family: inherit;
-      color: inherit;
-    }
-
-    button {
-      cursor: pointer;
-      border: none;
-      background: none;
-    }
-
-    .mono {
-      font-family: var(--font-mono);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .hidden {
-      display: none !important;
-    }
-
-    /* Top Navigation Bar */
-    .topbar {
-      position: sticky;
-      top: 0;
-      z-index: 30;
-      background: rgba(12, 16, 23, 0.9);
-      backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--border);
-      padding: 8px 16px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    .monogram {
-      width: 28px;
-      height: 28px;
-      border-radius: 6px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--emerald);
-      font-family: var(--font-mono);
-      font-weight: 700;
-      font-size: 12px;
-      box-shadow: 0 0 12px rgba(16, 185, 129, 0.18);
-    }
-
-    .brand-title {
-      font-weight: 600;
-      font-size: 15px;
-      letter-spacing: -0.02em;
-    }
-
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 2px 8px;
-      border-radius: 5px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--text-secondary);
-      white-space: nowrap;
-    }
-
-    .pill-emerald {
-      background: var(--emerald-soft);
-      border-color: rgba(16, 185, 129, 0.35);
-      color: var(--emerald);
-    }
-
-    .pill-cyan {
-      background: var(--cyan-soft);
-      border-color: rgba(34, 211, 238, 0.35);
-      color: var(--cyan);
-    }
-
-    .pill-amber {
-      background: var(--amber-soft);
-      border-color: rgba(245, 158, 11, 0.45);
-      color: var(--amber);
-    }
-
-    .pill-rose {
-      background: var(--rose-soft);
-      border-color: rgba(251, 113, 133, 0.4);
-      color: var(--rose);
-    }
-
-    .dot-pulse {
-      width: 7px;
-      height: 7px;
-      border-radius: 9999px;
-      background: var(--emerald);
-      box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
-    }
-
-    .dot-amber {
-      background: var(--amber);
-      box-shadow: 0 0 8px rgba(245, 158, 11, 0.8);
-    }
-
-    .dot-rose {
-      background: var(--rose);
-      box-shadow: 0 0 8px rgba(251, 113, 133, 0.8);
-    }
-
-    .workspace-wrap {
-      flex: 1;
-      min-width: 220px;
-      max-width: 480px;
-      display: flex;
-      align-items: center;
-      position: relative;
-    }
-
-    .workspace-input {
-      width: 100%;
-      height: 32px;
-      padding: 0 10px 0 30px;
-      border-radius: 6px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      outline: none;
-      transition: border-color 0.15s ease;
-    }
-
-    .workspace-input:focus {
-      border-color: var(--emerald);
-    }
-
-    .workspace-icon {
-      position: absolute;
-      left: 9px;
-      color: var(--text-muted);
-      pointer-events: none;
-    }
-
-    .topbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .btn-primary {
-      height: 32px;
-      padding: 0 12px;
-      border-radius: 6px;
-      background: var(--emerald);
-      color: #06080c;
-      font-weight: 600;
-      font-size: 12px;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      transition: filter 0.15s ease;
-      white-space: nowrap;
-    }
-
-    .btn-primary:hover {
-      filter: brightness(1.08);
-    }
-
-    .btn-primary:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-
-    .btn-secondary {
-      height: 28px;
-      padding: 0 9px;
-      border-radius: 5px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      color: var(--text-secondary);
-      font-size: 11.5px;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      transition: border-color 0.15s ease, color 0.15s ease;
-      white-space: nowrap;
-    }
-
-    .btn-secondary:hover, .btn-secondary.active {
-      border-color: var(--cyan);
-      color: var(--text);
-    }
-
-    /* Main Grid */
-    .main {
-      max-width: 1560px;
-      margin: 0 auto;
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    .bento-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 12px;
-    }
-
-    .card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .card-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--border);
-      gap: 8px;
-    }
-
-    .card-title {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      font-size: 14px;
-      font-weight: 600;
-    }
-
-    .metric-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-    }
-
-    .metric-tile {
-      background: var(--bg-void);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
-      min-width: 0;
-    }
-
-    .metric-label {
-      font-size: 11px;
-      color: var(--text-secondary);
-      margin-bottom: 2px;
-    }
-
-    .metric-val {
-      font-family: var(--font-mono);
-      font-size: 13px;
-      font-weight: 500;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .check-list {
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg-void);
-      overflow: hidden;
-    }
-
-    .check-row {
-      min-height: 32px;
-      padding: 4px 10px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .check-row:last-child {
-      border-bottom: none;
-    }
-
-    .check-row:hover {
-      background: var(--bg-elevated);
-    }
-
-    .scan-banner {
-      border-radius: 6px;
-      padding: 10px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      border: 1px solid rgba(16, 185, 129, 0.35);
-      background: var(--emerald-soft);
-    }
-
-    .scan-banner.flagged {
-      border-color: rgba(251, 113, 133, 0.45);
-      background: var(--rose-soft);
-    }
-
-    /* Split Console */
-    .console-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-      gap: 12px;
-      min-height: 480px;
-    }
-
-    .console-panel {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      min-width: 0;
-    }
-
-    .console-bar {
-      min-height: 40px;
-      padding: 6px 12px;
-      background: var(--bg-elevated);
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .inspector-subbar {
-      padding: 8px 12px;
-      background: rgba(19, 26, 36, 0.6);
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .seg-group {
-      display: inline-flex;
-      flex-wrap: wrap;
-      background: var(--bg-void);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 2px;
-      gap: 2px;
-    }
-
-    .seg-btn {
-      padding: 3px 8px;
-      border-radius: 4px;
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      color: var(--text-secondary);
-      white-space: nowrap;
-    }
-
-    .seg-btn:hover {
-      color: var(--text);
-    }
-
-    .seg-btn.active {
-      background: var(--bg-elevated);
-      color: var(--emerald);
-    }
-
-    .terminal-box {
-      flex: 1;
-      max-height: 580px;
-      background: var(--bg-void);
-      padding: 12px;
-      overflow: auto;
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .pre-out {
-      margin: 0;
-      font-family: var(--font-mono);
-      font-size: 12px;
-      line-height: 1.55;
-      white-space: pre-wrap;
-      word-break: break-word;
-      color: var(--text);
-    }
-
-    .inspector-body {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-    }
-
-    .mcp-split {
-      flex: 1;
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      background: var(--bg-void);
-      min-height: 360px;
-    }
-
-    .mcp-pane {
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      min-width: 0;
-      max-height: 580px;
-      overflow: auto;
-    }
-
-    .mcp-pane + .mcp-pane {
-      border-left: 1px solid var(--border);
-    }
-
-    .pane-label {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-      color: var(--text-secondary);
-      letter-spacing: 0.03em;
-    }
-
-    .tool-meta {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .tool-meta-name {
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--cyan);
-    }
-
-    .tool-meta-desc {
-      font-size: 12px;
-      color: var(--text-secondary);
-    }
-
-    /* Schema-driven Form */
-    .schema-form {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      flex: 1;
-    }
-
-    .form-field {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .form-label-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-    }
-
-    .form-label {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--text);
-    }
-
-    .required-mark {
-      color: var(--rose);
-      margin-left: 3px;
-      font-weight: 700;
-    }
-
-    .form-type-tag {
-      font-family: var(--font-mono);
-      font-size: 10px;
-      color: var(--text-muted);
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      padding: 1px 5px;
-    }
-
-    .form-input {
-      width: 100%;
-      height: 32px;
-      padding: 0 10px;
-      border-radius: 6px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      outline: none;
-      transition: border-color 0.15s ease;
-    }
-
-    .form-input:focus {
-      border-color: var(--emerald);
-    }
-
-    .form-desc {
-      font-size: 11px;
-      color: var(--text-secondary);
-      line-height: 1.4;
-    }
-
-    .form-check-row {
-      display: flex;
-      align-items: flex-start;
-      gap: 8px;
-      padding: 8px 10px;
-      border-radius: 6px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      cursor: pointer;
-    }
-
-    .form-check-row:hover {
-      border-color: var(--cyan);
-    }
-
-    .form-check-row input[type="checkbox"] {
-      margin-top: 2px;
-      accent-color: var(--emerald);
-      width: 14px;
-      height: 14px;
-      cursor: pointer;
-    }
-
-    .empty-note {
-      padding: 12px;
-      border-radius: 6px;
-      border: 1px dashed var(--border);
-      color: var(--text-secondary);
-      font-size: 12px;
-      text-align: center;
-    }
-
-    .raw-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      flex: 1;
-      min-height: 0;
-    }
-
-    .mcp-editor {
-      flex: 1;
-      min-height: 240px;
-      width: 100%;
-      resize: none;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 10px;
-      font-family: var(--font-mono);
-      font-size: 12px;
-      line-height: 1.5;
-      outline: none;
-    }
-
-    .mcp-editor:focus {
-      border-color: var(--emerald);
-    }
-
-    .mcp-select {
-      height: 28px;
-      padding: 0 8px;
-      border-radius: 5px;
-      background: var(--bg-void);
-      border: 1px solid var(--border);
-      color: var(--cyan);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      outline: none;
-      max-width: 220px;
-    }
-
-    /* ToolCallErrorPanel-inspired explicit error banner */
-    .error-panel {
-      border-radius: 6px;
-      border: 1px solid rgba(251, 113, 133, 0.5);
-      background: var(--rose-soft);
-      padding: 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .error-panel-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .error-panel-title {
-      font-weight: 600;
-      font-size: 12.5px;
-      color: var(--rose);
-    }
-
-    .error-panel-body {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      color: var(--text);
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-
-    /* Resources List */
-    .resource-list {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .resource-item {
-      width: 100%;
-      text-align: left;
-      padding: 10px;
-      border-radius: 6px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      transition: border-color 0.15s ease, background 0.15s ease;
-    }
-
-    .resource-item:hover, .resource-item.active {
-      border-color: var(--cyan);
-      background: var(--bg-elevated);
-    }
-
-    .resource-item-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .resource-uri {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--emerald);
-    }
-
-    @media (max-width: 1120px) {
-      .bento-grid, .console-grid, .mcp-split {
-        grid-template-columns: 1fr;
-      }
-      .mcp-pane + .mcp-pane {
-        border-left: none;
-        border-top: 1px solid var(--border);
-      }
-    }
+${dashboardCss}
   </style>
 </head>
 <body data-mission-control-mode="${mode}">
@@ -992,7 +292,7 @@ ${SYNCED_TOKENS_CSS}
     </div>
 
     <div class="topbar-actions">
-      <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill" style="text-decoration:none;">GitHub</a>
+      <a href="https://github.com/superhypersource/super-cli" target="_blank" rel="noreferrer" class="pill pill-link">GitHub</a>
       <span id="backend-pill" class="pill pill-cyan">${isDemo ? "pages-demo" : "phase1-ts"}</span>
       <button id="run-all-btn" type="button" class="btn-primary">
         <span>▶</span>
@@ -1019,11 +319,11 @@ ${SYNCED_TOKENS_CSS}
           </div>
           <div class="metric-tile">
             <div class="metric-label">Active Backend</div>
-            <div id="stat-backend" class="metric-val" style="color: var(--emerald)">—</div>
+            <div id="stat-backend" class="metric-val text-emerald">—</div>
           </div>
           <div class="metric-tile">
             <div class="metric-label">Tool Parity</div>
-            <div id="stat-parity" class="metric-val" style="color: var(--emerald)">Loading…</div>
+            <div id="stat-parity" class="metric-val text-emerald">Loading…</div>
           </div>
         </div>
       </article>
@@ -1053,8 +353,8 @@ ${SYNCED_TOKENS_CSS}
         </div>
         <div id="scan-banner" class="scan-banner">
           <div>
-            <div id="scan-status-title" style="font-weight: 600; font-size: 13px;">Ready</div>
-            <div id="scan-status-sub" style="font-size: 11px; color: var(--text-secondary);">Run scan to inspect directory</div>
+            <div id="scan-status-title" class="scan-status-title">Ready</div>
+            <div id="scan-status-sub" class="scan-status-sub">Run scan to inspect directory</div>
           </div>
           <span id="scan-pill" class="pill pill-emerald">CLEAN</span>
         </div>
@@ -1064,8 +364,8 @@ ${SYNCED_TOKENS_CSS}
     <section class="console-grid">
       <div class="console-panel">
         <div class="console-bar">
-          <span style="font-weight: 600;">CLI Command Runner</span>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span class="console-title">CLI Command Runner</span>
+          <div class="console-controls">
             <div id="cli-cmd-tabs" class="seg-group" role="tablist" aria-label="CLI commands"></div>
             <button id="json-toggle" type="button" class="btn-secondary mono">--json</button>
           </div>
@@ -1084,7 +384,7 @@ ${SYNCED_TOKENS_CSS}
 
       <div class="console-panel">
         <div class="console-bar">
-          <span style="font-weight: 600;">MCP JSON-RPC 2.0 Inspector</span>
+          <span class="console-title">MCP JSON-RPC 2.0 Inspector</span>
           <div class="seg-group" role="tablist" aria-label="Inspector sections">
             <button id="inspector-tab-tools" type="button" class="seg-btn active" role="tab" aria-selected="true" data-inspector-tab="tools">Tools <span id="tools-count-badge">(0)</span></button>
             <button id="inspector-tab-resources" type="button" class="seg-btn" role="tab" aria-selected="false" data-inspector-tab="resources">Resources <span id="resources-count-badge">(0)</span></button>
@@ -1093,14 +393,14 @@ ${SYNCED_TOKENS_CSS}
 
         <div id="inspector-tools-view" class="inspector-body">
           <div class="inspector-subbar">
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <div class="console-controls">
               <select id="mcp-tool-select" class="mcp-select" aria-label="Select MCP tool"></select>
               <div class="seg-group" role="tablist" aria-label="Request editor mode">
                 <button id="mode-form-btn" type="button" class="seg-btn active" data-editor-mode="form">Form</button>
                 <button id="mode-raw-btn" type="button" class="seg-btn" data-editor-mode="raw">Raw JSON-RPC</button>
               </div>
             </div>
-            <button id="send-mcp-btn" type="button" class="btn-primary" style="height: 28px;">Execute tools/call</button>
+            <button id="send-mcp-btn" type="button" class="btn-primary">Execute tools/call</button>
           </div>
 
           <div class="mcp-split">
@@ -1115,7 +415,7 @@ ${SYNCED_TOKENS_CSS}
               <div id="mcp-raw-wrap" class="raw-wrap hidden">
                 <div class="pane-label">
                   <span>REQUEST PAYLOAD</span>
-                  <span class="mono" style="color: var(--cyan);">jsonrpc: "2.0"</span>
+                  <span class="mono text-cyan">jsonrpc: "2.0"</span>
                 </div>
                 <textarea id="mcp-req" class="mcp-editor" spellcheck="false" aria-label="Raw JSON-RPC request payload"></textarea>
               </div>
@@ -1124,9 +424,9 @@ ${SYNCED_TOKENS_CSS}
             <div class="mcp-pane">
               <div class="pane-label">
                 <span>RESPONSE</span>
-                <div style="display: flex; align-items: center; gap: 6px;">
+                <div class="pane-label-meta">
                   <span id="mcp-res-status" class="pill">—</span>
-                  <span id="mcp-latency" class="mono" style="color: var(--emerald);">—</span>
+                  <span id="mcp-latency" class="mono text-emerald">—</span>
                 </div>
               </div>
               <div id="mcp-error-panel" class="error-panel hidden" role="alert">
@@ -1136,14 +436,14 @@ ${SYNCED_TOKENS_CSS}
                 </div>
                 <div id="mcp-error-message" class="error-panel-body"></div>
               </div>
-              <pre id="mcp-res" class="pre-out mcp-editor" style="overflow: auto;"></pre>
+              <pre id="mcp-res" class="pre-out mcp-editor mcp-output"></pre>
             </div>
           </div>
         </div>
 
         <div id="inspector-resources-view" class="inspector-body hidden">
           <div class="inspector-subbar">
-            <span class="mono" style="font-size: 11.5px; color: var(--text-secondary);">resources/list → resources/read</span>
+            <span class="mono inspector-subbar-meta">resources/list → resources/read</span>
             <button id="refresh-resources-btn" type="button" class="btn-secondary">Refresh Resources</button>
           </div>
 
@@ -1151,7 +451,7 @@ ${SYNCED_TOKENS_CSS}
             <div class="mcp-pane">
               <div class="pane-label">
                 <span>DISCOVERED RESOURCES</span>
-                <span class="mono" style="color: var(--cyan);">resources/list</span>
+                <span class="mono text-cyan">resources/list</span>
               </div>
               <div id="mcp-resources-list" class="resource-list"></div>
             </div>
@@ -1159,9 +459,9 @@ ${SYNCED_TOKENS_CSS}
             <div class="mcp-pane">
               <div class="pane-label">
                 <span id="mcp-resource-uri">RESOURCE CONTENT</span>
-                <div style="display: flex; align-items: center; gap: 6px;">
+                <div class="pane-label-meta">
                   <span id="mcp-resource-mime" class="pill">—</span>
-                  <span id="mcp-resource-latency" class="mono" style="color: var(--emerald);">—</span>
+                  <span id="mcp-resource-latency" class="mono text-emerald">—</span>
                 </div>
               </div>
               <div id="mcp-resource-error-panel" class="error-panel hidden" role="alert">
@@ -1171,7 +471,7 @@ ${SYNCED_TOKENS_CSS}
                 </div>
                 <div id="mcp-resource-error-message" class="error-panel-body"></div>
               </div>
-              <pre id="mcp-resource-content" class="pre-out mcp-editor" style="overflow: auto;">Select a resource to inspect via resources/read.</pre>
+              <pre id="mcp-resource-content" class="pre-out mcp-editor mcp-output">Select a resource to inspect via resources/read.</pre>
             </div>
           </div>
         </div>
@@ -1502,9 +802,7 @@ ${SYNCED_TOKENS_CSS}
           });
 
           const textCol = document.createElement('div');
-          textCol.style.display = 'flex';
-          textCol.style.flexDirection = 'column';
-          textCol.style.gap = '2px';
+          textCol.className = 'form-check-text';
 
           const labelSpan = document.createElement('span');
           labelSpan.className = 'form-label';
@@ -1647,7 +945,7 @@ ${SYNCED_TOKENS_CSS}
       const parityEl = document.getElementById('stat-parity');
       const count = discoveredTools.length;
       parityEl.textContent = count + '/' + count + ' SYNCED';
-      parityEl.style.color = 'var(--emerald)';
+      parityEl.className = 'metric-val text-emerald';
       document.getElementById('tools-count-badge').textContent = '(' + count + ')';
 
       // Populate CLI Command Runner tabs dynamically
@@ -1731,8 +1029,7 @@ ${SYNCED_TOKENS_CSS}
         head.appendChild(mimeSpan);
 
         const nameDiv = document.createElement('div');
-        nameDiv.style.fontWeight = '600';
-        nameDiv.style.fontSize = '12.5px';
+        nameDiv.className = 'resource-name';
         nameDiv.textContent = resource.name || resource.uri;
 
         const descDiv = document.createElement('div');
@@ -1940,7 +1237,7 @@ ${SYNCED_TOKENS_CSS}
         id: nextRpcId(),
         method: 'initialize',
         params: {
-          protocolVersion: '2024-11-05',
+          protocolVersion: '2025-03-26',
           capabilities: {},
           clientInfo: { name: 'super-cli-mission-control', version: '${CLI_VERSION}' }
         }
@@ -1953,7 +1250,7 @@ ${SYNCED_TOKENS_CSS}
         setMcpStatusPill('error', 'MCP: error');
         const parityEl = document.getElementById('stat-parity');
         parityEl.textContent = 'ERROR';
-        parityEl.style.color = 'var(--rose)';
+        parityEl.className = 'metric-val text-rose';
         showErrorPanel('mcp', title, code, msg);
         return false;
       }
@@ -1976,7 +1273,7 @@ ${SYNCED_TOKENS_CSS}
         const msg = !toolsRes.ok ? (toolsRes.errorMessage || 'Failed to discover tools') : toolsRes.json.error.message;
         const parityEl = document.getElementById('stat-parity');
         parityEl.textContent = 'ERROR';
-        parityEl.style.color = 'var(--rose)';
+        parityEl.className = 'metric-val text-rose';
         showErrorPanel('mcp', title, code, msg);
         return false;
       }
@@ -2013,11 +1310,14 @@ ${SYNCED_TOKENS_CSS}
         const d = statusOut.payload.data;
         document.getElementById('stat-node').textContent = d.nodeVersion;
         document.getElementById('stat-platform').textContent = d.platform + '-' + d.arch;
-        document.getElementById('stat-backend').textContent = d.backend;
+        const statBackend = document.getElementById('stat-backend');
+        statBackend.textContent = d.backend;
+        statBackend.className = 'metric-val text-emerald';
         document.getElementById('backend-pill').textContent = d.backend;
       } else if (!statusOut.ok) {
-        document.getElementById('stat-backend').textContent = 'ERROR';
-        document.getElementById('stat-backend').style.color = 'var(--rose)';
+        const statBackend = document.getElementById('stat-backend');
+        statBackend.textContent = 'ERROR';
+        statBackend.className = 'metric-val text-rose';
       }
 
       const doctorBadge = document.getElementById('doctor-badge');
@@ -2030,14 +1330,14 @@ ${SYNCED_TOKENS_CSS}
 
         doctorList.innerHTML = checks.map((c) => (
           '<div class="check-row">' +
-            '<span class="mono" style="color:' + (c.ok ? 'var(--emerald)' : 'var(--rose)') + '">' + (c.ok ? '✓ ' : '✕ ') + escapeHtmlClient(c.name) + '</span>' +
-            '<span class="mono" style="color:var(--text-secondary)">' + escapeHtmlClient(c.detail) + '</span>' +
+            '<span class="mono ' + (c.ok ? 'text-emerald' : 'text-rose') + '">' + (c.ok ? '✓ ' : '✕ ') + escapeHtmlClient(c.name) + '</span>' +
+            '<span class="mono text-secondary">' + escapeHtmlClient(c.detail) + '</span>' +
           '</div>'
         )).join('');
       } else if (!doctorOut.ok) {
         doctorBadge.textContent = doctorOut.errorCode || 'ERROR';
         doctorBadge.className = 'pill pill-rose';
-        doctorList.innerHTML = '<div class="check-row"><span class="mono" style="color:var(--rose)">✕ ' + escapeHtmlClient(doctorOut.errorMessage || 'Doctor failed') + '</span></div>';
+        doctorList.innerHTML = '<div class="check-row"><span class="mono text-rose">✕ ' + escapeHtmlClient(doctorOut.errorMessage || 'Doctor failed') + '</span></div>';
       }
 
       const scanBanner = document.getElementById('scan-banner');
