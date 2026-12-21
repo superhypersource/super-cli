@@ -260,6 +260,10 @@ export function renderMissionControlHtml(
   <style>
 ${SYNCED_TOKENS_CSS}
 
+    :root {
+      --shs-color-accent-focus: var(--shs-color-accent-primary, #10b981);
+    }
+
     *, *::before, *::after { box-sizing: border-box; }
 
     html, body {
@@ -283,6 +287,13 @@ ${SYNCED_TOKENS_CSS}
       cursor: pointer;
       border: none;
       background: none;
+    }
+
+    /* Shared SHS focus-visible ring contract (WCAG 2.2 AA) */
+    :is(a, button, input, select, textarea, summary, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible,
+    .shs-focus-ring:focus-visible {
+      outline: 2px solid var(--shs-color-accent-focus);
+      outline-offset: 2px;
     }
 
     .mono {
@@ -413,12 +424,13 @@ ${SYNCED_TOKENS_CSS}
       border: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       transition: border-color 0.15s ease;
     }
 
-    .workspace-input:focus {
-      border-color: var(--emerald);
+    .workspace-input:focus-visible {
+      border-color: var(--shs-color-accent-focus);
+      outline: 2px solid var(--shs-color-accent-focus);
+      outline-offset: 2px;
     }
 
     .workspace-icon {
@@ -453,6 +465,11 @@ ${SYNCED_TOKENS_CSS}
       filter: brightness(1.08);
     }
 
+    .btn-primary:focus-visible {
+      outline: 2px solid var(--shs-color-accent-focus);
+      outline-offset: 2px;
+    }
+
     .btn-primary:disabled {
       opacity: 0.55;
       cursor: not-allowed;
@@ -476,6 +493,11 @@ ${SYNCED_TOKENS_CSS}
     .btn-secondary:hover, .btn-secondary.active {
       border-color: var(--cyan);
       color: var(--text);
+    }
+
+    .btn-secondary:focus-visible {
+      outline: 2px solid var(--shs-color-accent-focus);
+      outline-offset: 2px;
     }
 
     /* Main Grid */
@@ -796,12 +818,13 @@ ${SYNCED_TOKENS_CSS}
       border: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       transition: border-color 0.15s ease;
     }
 
-    .form-input:focus {
-      border-color: var(--emerald);
+    .form-input:focus-visible {
+      border-color: var(--shs-color-accent-focus);
+      outline: 2px solid var(--shs-color-accent-focus);
+      outline-offset: 2px;
     }
 
     .form-desc {
@@ -862,11 +885,12 @@ ${SYNCED_TOKENS_CSS}
       font-family: var(--font-mono);
       font-size: 12px;
       line-height: 1.5;
-      outline: none;
     }
 
-    .mcp-editor:focus {
-      border-color: var(--emerald);
+    .mcp-editor:focus-visible {
+      border-color: var(--shs-color-accent-focus);
+      outline: 2px solid var(--shs-color-accent-focus);
+      outline-offset: 2px;
     }
 
     .mcp-select {
@@ -878,8 +902,13 @@ ${SYNCED_TOKENS_CSS}
       color: var(--cyan);
       font-family: var(--font-mono);
       font-size: 12px;
-      outline: none;
       max-width: 220px;
+    }
+
+    .mcp-select:focus-visible {
+      border-color: var(--shs-color-accent-focus);
+      outline: 2px solid var(--shs-color-accent-focus);
+      outline-offset: 2px;
     }
 
     /* ToolCallErrorPanel-inspired explicit error banner */
