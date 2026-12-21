@@ -102,9 +102,11 @@ export interface MeshBudgets {
 }
 
 export interface MeshOrchestrationStep {
+  id?: string;
   node: string;
   tool: string;
   arguments?: Record<string, unknown>;
+  outputs?: Record<string, string>;
 }
 
 export interface MeshProgressEvent {
@@ -122,10 +124,11 @@ export interface MeshTraceSpan {
   edge: string;
   hopIndex: number;
   depth: number;
-  status: "ok" | "error" | "cancelled" | "blocked";
+  status: "ok" | "error" | "cancelled" | "blocked" | "dry_run";
   startedAt: string;
   durationMs: number;
   progressEvents: MeshProgressEvent[];
+  dryRun?: boolean;
   result?: unknown;
   error?: string;
 }
@@ -136,6 +139,7 @@ export type MeshBudgetErrorCode =
   | "MAX_DEPTH_EXCEEDED"
   | "DEADLINE_EXCEEDED"
   | "CYCLE_DETECTED"
+  | "POLICY_DENIED"
   | "CANCELLED"
   | "NODE_UNAVAILABLE"
   | "TOOL_EXECUTION_FAILED";
@@ -153,6 +157,8 @@ export interface MeshOrchestrationResult {
   depth: number;
   visitedEdges: string[];
   trace: MeshTraceSpan[];
+  dryRun?: boolean;
+  outputs?: Record<string, unknown>;
   budgetCode?: MeshBudgetErrorCode;
   error?: string;
 }
@@ -210,11 +216,20 @@ export interface ToolExecutionResult {
   data: unknown;
 }
 
+export interface McpToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface CoreToolDefinition {
   name: string;
   cliCommand: string;
   description: string;
   inputSchema: ToolJsonSchema;
+  annotations?: McpToolAnnotations;
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolExecutionResult>;
 }
 

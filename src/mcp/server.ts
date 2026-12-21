@@ -201,6 +201,7 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
+      ...(tool.annotations ? { annotations: tool.annotations } : {}),
     })),
   }));
 

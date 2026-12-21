@@ -1,6 +1,47 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface, type Interface } from "node:readline";
-import type { JsonRpcResponse, MeshProgressEvent } from "../types.ts";
+import type { JsonRpcResponse, McpToolAnnotations, MeshProgressEvent } from "../types.ts";
+
+export const DEFAULT_ALLOWED_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "NODE_ENV",
+  "LANG",
+  "LC_ALL",
+  "SYSTEMROOT",
+  "COMSPEC",
+] as const;
+
+/**
+ * Builds a minimal child process environment from an allowlist of parent keys
+ * merged with explicit per-node overrides. Never forwards full process.env.
+ */
+export function buildSanitizedChildEnv(
+  overrides?: NodeJS.ProcessEnv,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+  allowedKeys: readonly string[] = DEFAULT_ALLOWED_ENV_KEYS,
+): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const key of allowedKeys) {
+    const value = sourceEnv[key];
+    if (value !== undefined) {
+      sanitized[key] = value;
+    }
+  }
+  if (overrides) {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === undefined) {
+        delete sanitized[key];
+      } else {
+        sanitized[key] = value;
+      }
+    }
+  }
+  return sanitized;
+}
 
 export interface McpServerSpawnSpec {
   command: string;
@@ -19,6 +60,7 @@ export interface McpToolSpec {
   name: string;
   description?: string;
   inputSchema?: Record<string, unknown>;
+  annotations?: McpToolAnnotations;
 }
 
 export interface McpToolCallOptions {
@@ -54,7 +96,7 @@ export class StdioMcpClient {
   constructor(spec: McpServerSpawnSpec) {
     this.child = spawn(spec.command, spec.args, {
       cwd: spec.cwd,
-      env: spec.env ?? process.env,
+      env: buildSanitizedChildEnv(spec.env),
       stdio: ["pipe", "pipe", "pipe"],
     });
 

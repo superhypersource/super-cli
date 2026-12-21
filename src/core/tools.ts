@@ -2,7 +2,11 @@ import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
 import { assertPathWithinBase } from "./paths.ts";
-import { probeMeshNode, runMeshWorkflow } from "../mcp/orchestrator.ts";
+import {
+  DEFAULT_TIMEOUT_MS,
+  probeMeshNode,
+  runMeshWorkflow,
+} from "../mcp/orchestrator.ts";
 import type {
   CoreToolDefinition,
   DoctorCheck,
@@ -168,6 +172,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_status",
     cliCommand: "status",
     description: "Report super-cli runtime version, active backend (TS/Rust), and workspace path.",
+    annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {},
@@ -186,6 +191,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_doctor",
     cliCommand: "doctor",
     description: "Check Super & Hyper Open-Source repo readiness (AGENTS.md, LICENSE, design/, .gitignore).",
+    annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -255,6 +261,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_secret_scan",
     cliCommand: "scan",
     description: "Run a dry-run local secret scan across files in a workspace directory.",
+    annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -282,6 +289,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     cliCommand: "mesh",
     description:
       "Inspect the superhypersource Neural Mesh across sibling repos (hypergit, repostitch, devstack-box, super-cli) for MCP readiness, Manifesto health, and cross-repo synergy.",
+    annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -389,6 +397,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     cliCommand: "mesh-run",
     description:
       "Execute a bounded multi-repo MCP workflow across sibling nodes with hop/depth/timeout budgets, cycle detection, cancellation propagation, and structured tracing.",
+    annotations: { readOnlyHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -398,7 +407,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         },
         steps: {
           type: "array",
-          description: "Ordered list of workflow steps: [{ node, tool, arguments }].",
+          description: "Ordered list of workflow steps: [{ id?, node, tool, arguments?, outputs? }].",
         },
         maxHops: {
           type: "number",
@@ -415,6 +424,22 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         traceId: {
           type: "string",
           description: "Optional correlation trace ID to propagate across hops.",
+        },
+        dryRun: {
+          type: "boolean",
+          description:
+            "When true, execute read-only steps and record planned mutating hops in trace without dispatching them.",
+        },
+        allowMutations: {
+          type: "boolean",
+          description:
+            "Explicitly approve execution of mutating (non-readOnlyHint) sibling tools in this workflow.",
+        },
+        allowedMutatingTools: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Explicit allowlist of mutating tool names or 'node:tool' identifiers authorized to execute.",
         },
       },
       required: ["steps"],
@@ -447,13 +472,43 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             data: { budgetCode: "INVALID_BUDGET", error: "step missing node or tool" },
           };
         }
+        if (entry.id !== undefined && (typeof entry.id !== "string" || entry.id.trim().length === 0)) {
+          return {
+            ok: false,
+            summary: "Mesh run failed: step id must be a non-empty string",
+            data: { budgetCode: "INVALID_BUDGET", error: "invalid step id" },
+          };
+        }
+        let parsedOutputs: Record<string, string> | undefined;
+        if (entry.outputs !== undefined) {
+          if (typeof entry.outputs !== "object" || entry.outputs === null || Array.isArray(entry.outputs)) {
+            return {
+              ok: false,
+              summary: "Mesh run failed: step outputs must be an object mapping output names to path strings",
+              data: { budgetCode: "INVALID_BUDGET", error: "invalid step outputs" },
+            };
+          }
+          parsedOutputs = {};
+          for (const [k, v] of Object.entries(entry.outputs as Record<string, unknown>)) {
+            if (typeof v !== "string" || v.trim().length === 0) {
+              return {
+                ok: false,
+                summary: `Mesh run failed: step output "${k}" must map to a non-empty path string`,
+                data: { budgetCode: "INVALID_BUDGET", error: `invalid output path for "${k}"` },
+              };
+            }
+            parsedOutputs[k] = v;
+          }
+        }
         steps.push({
+          ...(typeof entry.id === "string" ? { id: entry.id } : {}),
           node: entry.node,
           tool: entry.tool,
           arguments:
             typeof entry.arguments === "object" && entry.arguments !== null && !Array.isArray(entry.arguments)
               ? (entry.arguments as Record<string, unknown>)
               : {},
+          ...(parsedOutputs ? { outputs: parsedOutputs } : {}),
         });
       }
 
@@ -464,20 +519,56 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             ? ctx.cwd
             : dirname(await resolveActiveRepoRoot(ctx.cwd));
 
+      const rawMaxHops = args.maxHops as number | undefined;
+      const rawMaxDepth = args.maxDepth as number | undefined;
+      const rawTimeoutMs = args.timeoutMs as number | undefined;
+
+      const effectiveMaxHops =
+        rawMaxHops !== undefined
+          ? ctx.mesh && typeof rawMaxHops === "number" && Number.isInteger(rawMaxHops) && rawMaxHops > 0
+            ? Math.min(rawMaxHops, ctx.mesh.maxHops)
+            : rawMaxHops
+          : ctx.mesh?.maxHops;
+
+      const effectiveMaxDepth =
+        rawMaxDepth !== undefined
+          ? ctx.mesh && typeof rawMaxDepth === "number" && Number.isInteger(rawMaxDepth) && rawMaxDepth > 0
+            ? Math.min(rawMaxDepth, ctx.mesh.maxDepth)
+            : rawMaxDepth
+          : ctx.mesh?.maxDepth;
+
+      let effectiveTimeoutMs: number | undefined = rawTimeoutMs;
+      if (ctx.mesh) {
+        const parentRemainingMs = Math.max(1, ctx.mesh.deadlineMs - Date.now());
+        if (rawTimeoutMs === undefined) {
+          effectiveTimeoutMs = Math.min(DEFAULT_TIMEOUT_MS, parentRemainingMs);
+        } else if (typeof rawTimeoutMs === "number" && Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0) {
+          effectiveTimeoutMs = Math.min(rawTimeoutMs, parentRemainingMs);
+        }
+      }
+
+      const allowedMutatingTools = Array.isArray(args.allowedMutatingTools)
+        ? args.allowedMutatingTools.filter((entry): entry is string => typeof entry === "string")
+        : undefined;
+
       const result = await runMeshWorkflow(
         {
           orgRoot: explicitRoot,
           steps,
           budgets: {
-            maxHops: args.maxHops !== undefined ? (args.maxHops as number) : ctx.mesh?.maxHops,
-            maxDepth: args.maxDepth !== undefined ? (args.maxDepth as number) : ctx.mesh?.maxDepth,
-            timeoutMs: args.timeoutMs !== undefined ? (args.timeoutMs as number) : undefined,
+            maxHops: effectiveMaxHops,
+            maxDepth: effectiveMaxDepth,
+            timeoutMs: effectiveTimeoutMs,
           },
+          parentDeadlineMs: ctx.mesh?.deadlineMs,
           traceId: typeof args.traceId === "string" ? args.traceId : ctx.mesh?.traceId,
           parentSpanId: ctx.mesh?.parentSpanId,
           initialDepth: ctx.mesh ? ctx.mesh.depth + 1 : 1,
           initialHopCount: ctx.mesh?.hopCount ?? 0,
           initialVisitedEdges: ctx.mesh?.visitedEdges ?? [],
+          dryRun: Boolean(args.dryRun),
+          allowMutations: Boolean(args.allowMutations),
+          allowedMutatingTools,
         },
         {
           signal: ctx.signal,
@@ -500,6 +591,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     cliCommand: "verify",
     description:
       "Run super_doctor, super_secret_scan, and super_mesh together on a target repo or forged product.",
+    annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -540,6 +632,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     cliCommand: "forge",
     description:
       "Run the 4-stage SuperProduct Factory pipeline: (1) gh search MIT/Apache + hypergit fork, (2) repostitch assembly, (3) devstack-box containerize, (4) doctor/scan/mesh verify.",
+    annotations: { readOnlyHint: false },
     inputSchema: {
       type: "object",
       properties: {
