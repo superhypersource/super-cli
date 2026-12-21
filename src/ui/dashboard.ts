@@ -8,10 +8,15 @@ export interface RenderMissionControlOptions {
   csrfToken?: string;
 }
 
-const SYNCED_TOKENS_CSS = readFileSync(
-  new URL("../../design/tokens.css", import.meta.url),
-  "utf8"
-);
+let cachedSyncedTokensCss: string | undefined;
+
+function getSyncedTokensCss(): string {
+  cachedSyncedTokensCss ??= readFileSync(
+    new URL("../../design/tokens.css", import.meta.url),
+    "utf8",
+  );
+  return cachedSyncedTokensCss;
+}
 
 function escapeHtml(input: string): string {
   return input
@@ -258,7 +263,7 @@ export function renderMissionControlHtml(
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
-${SYNCED_TOKENS_CSS}
+${getSyncedTokensCss()}
 
     *, *::before, *::after { box-sizing: border-box; }
 
