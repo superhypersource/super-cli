@@ -1,12 +1,14 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { executeCoreTool, findToolByName } from "../core/tools.ts";
-import { handleMcpMessage } from "../mcp/server.ts";
+import { executeCoreTool, findToolByName, HTTP_READONLY_TOOLS } from "../core/tools.ts";
+import { handleMcpMessage, MCP_TOOL_FORBIDDEN_CODE } from "../mcp/server.ts";
 import type { ToolContext } from "../types.ts";
 import { renderMissionControlHtml } from "./dashboard.ts";
 
 export const CSRF_HEADER_NAME = "X-Super-CSRF-Token";
 export const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
+
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 export interface UiServerOptions {
   maxBodyBytes?: number;
@@ -44,13 +46,50 @@ async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unk
   return JSON.parse(raw);
 }
 
-function getExpectedLoopbackHost(server: Server): string | null {
+function getBoundPort(server: Server): number | null {
   const addr = server.address();
-  if (!addr || typeof addr !== "object") {
-    return null;
+  if (addr && typeof addr === "object") {
+    return addr.port;
   }
-  const host = addr.family === "IPv6" ? `[${addr.address}]` : addr.address;
-  return `${host}:${addr.port}`.toLowerCase();
+  return null;
+}
+
+function isValidLoopbackHost(hostHeader: string | undefined, boundPort: number | null): boolean {
+  if (!hostHeader || boundPort === null) return false;
+  const normalized = hostHeader.trim().toLowerCase();
+  const allowed = new Set([
+    `127.0.0.1:${boundPort}`,
+    `localhost:${boundPort}`,
+    `[::1]:${boundPort}`,
+  ]);
+  if (boundPort === 80) {
+    allowed.add("127.0.0.1");
+    allowed.add("localhost");
+    allowed.add("[::1]");
+  }
+  return allowed.has(normalized);
+}
+
+function isValidLoopbackOrigin(originHeader: string | undefined, boundPort: number | null): boolean {
+  if (originHeader === undefined) return true;
+  if (boundPort === null) return false;
+
+  const trimmed = originHeader.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== "http:" || trimmed !== parsed.origin) {
+    return false;
+  }
+  if (!LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
+    return false;
+  }
+  const originPort = parsed.port ? Number(parsed.port) : 80;
+  return originPort === boundPort;
 }
 
 function isJsonContentType(header: string | string[] | undefined): boolean {
@@ -73,27 +112,19 @@ function tokensMatch(provided: string | string[] | undefined, expected: string):
 
 function validateApiRequest(
   req: IncomingMessage,
-  server: Server,
+  boundPort: number | null,
   csrfToken: string,
 ): string | null {
-  const expectedHost = getExpectedLoopbackHost(server);
-  if (!expectedHost) {
+  if (boundPort === null) {
     return "Forbidden: server loopback address unavailable";
   }
 
-  const hostHeader = req.headers.host;
-  if (typeof hostHeader !== "string" || hostHeader.trim().toLowerCase() !== expectedHost) {
+  if (!isValidLoopbackHost(req.headers.host, boundPort)) {
     return "Forbidden: invalid Host header";
   }
 
-  const originHeader = req.headers.origin;
-  if (originHeader !== undefined) {
-    if (
-      typeof originHeader !== "string" ||
-      originHeader.trim().toLowerCase() !== `http://${expectedHost}`
-    ) {
-      return "Forbidden: invalid Origin header";
-    }
+  if (!isValidLoopbackOrigin(req.headers.origin, boundPort)) {
+    return "Forbidden: invalid Origin header";
   }
 
   if (!isJsonContentType(req.headers["content-type"])) {
@@ -120,8 +151,13 @@ export function createUiServer(ctx: ToolContext, options: UiServerOptions = {}):
   const server = createServer(async (req, res) => {
     const method = req.method ?? "GET";
     const pathname = (req.url ?? "/").split("?")[0];
+    const boundPort = getBoundPort(server);
 
     if (method === "GET" && pathname === "/") {
+      if (!isValidLoopbackHost(req.headers.host, boundPort)) {
+        sendJson(res, 403, { ok: false, error: "Forbidden: invalid Host header" });
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
@@ -131,7 +167,7 @@ export function createUiServer(ctx: ToolContext, options: UiServerOptions = {}):
     }
 
     if (method === "POST" && pathname === "/api/run") {
-      const authError = validateApiRequest(req, server, csrfToken);
+      const authError = validateApiRequest(req, boundPort, csrfToken);
       if (authError) {
         sendJson(res, 403, { ok: false, error: authError });
         return;
@@ -142,6 +178,13 @@ export function createUiServer(ctx: ToolContext, options: UiServerOptions = {}):
         const toolName = typeof body.tool === "string" ? body.tool : "";
         if (!findToolByName(toolName)) {
           sendJson(res, 400, { ok: false, error: `Unknown tool: ${toolName}` });
+          return;
+        }
+        if (!HTTP_READONLY_TOOLS.has(toolName)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: `Forbidden: tool "${toolName}" is not allowed over HTTP`,
+          });
           return;
         }
         const args =
@@ -164,7 +207,7 @@ export function createUiServer(ctx: ToolContext, options: UiServerOptions = {}):
     }
 
     if (method === "POST" && pathname === "/api/mcp") {
-      const authError = validateApiRequest(req, server, csrfToken);
+      const authError = validateApiRequest(req, boundPort, csrfToken);
       if (authError) {
         sendJson(res, 403, {
           jsonrpc: "2.0",
@@ -195,8 +238,14 @@ export function createUiServer(ctx: ToolContext, options: UiServerOptions = {}):
       }
 
       try {
-        const response = await handleMcpMessage(body, ctx);
-        sendJson(res, 200, response);
+        const response = await handleMcpMessage(body, ctx, {
+          allowedTools: HTTP_READONLY_TOOLS,
+        });
+        const statusCode =
+          response && "error" in response && response.error?.code === MCP_TOOL_FORBIDDEN_CODE
+            ? 403
+            : 200;
+        sendJson(res, statusCode, response);
       } catch (err) {
         const reqId =
           typeof body === "object" &&

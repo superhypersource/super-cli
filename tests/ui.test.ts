@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { createRuntimeBackend } from "../src/core/runtime.ts";
-import { CORE_TOOLS } from "../src/core/tools.ts";
+import { CORE_TOOLS, HTTP_READONLY_TOOLS } from "../src/core/tools.ts";
+import { MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 import { renderMissionControlHtml } from "../src/ui/dashboard.ts";
 import { CSRF_HEADER_NAME, createUiServer } from "../src/ui/server.ts";
 
@@ -46,6 +49,45 @@ function rawHttpPost(
   });
 }
 
+function rawHttpGet(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+): Promise<{ statusCode: number; body: string }> {
+  return new Promise((resolvePromise, reject) => {
+    const req = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path,
+        method: "GET",
+        headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on("end", () => {
+          resolvePromise({
+            statusCode: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function fileExists(targetPath: string): Promise<boolean> {
+  try {
+    await access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 test("UI server serves Mission Control HTML with CSRF token and executes live tools + MCP calls", async () => {
   const repoRoot = resolve(import.meta.dirname, "..");
   const server = createUiServer({
@@ -64,6 +106,7 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
 
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
+    assert.equal(htmlRes.headers.get("cache-control"), "no-store");
     assert.equal(htmlRes.headers.get("access-control-allow-origin"), null);
     const html = await htmlRes.text();
     assert.ok(html.includes("Super CLI"));
@@ -89,11 +132,12 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
     assert.equal(runPayload.ok, true);
     assert.equal(runPayload.data.healthy, true);
 
-    const mcpRes = await fetch(`${baseUrl}/api/mcp`, {
+    const localhostOriginRes = await fetch(`${baseUrl}/api/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         [CSRF_HEADER_NAME]: csrfToken,
+        Origin: `http://localhost:${addr.port}`,
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -102,8 +146,12 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
         params: { name: "super_status", arguments: {} },
       }),
     });
-    assert.equal(mcpRes.status, 200);
-    const mcpPayload = (await mcpRes.json()) as { jsonrpc: string; id: number; result: { isError: boolean } };
+    assert.equal(localhostOriginRes.status, 200);
+    const mcpPayload = (await localhostOriginRes.json()) as {
+      jsonrpc: string;
+      id: number;
+      result: { isError: boolean };
+    };
     assert.equal(mcpPayload.jsonrpc, "2.0");
     assert.equal(mcpPayload.id, 7);
     assert.equal(mcpPayload.result.isError, false);
@@ -136,7 +184,7 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
         jsonrpc: "2.0",
         id: "req-invalid-1",
         method: "tools/call",
-        params: { name: "super_forge", arguments: { sector: "unknown-sector" } },
+        params: { name: "super_mesh", arguments: { strict: "not-a-boolean" } },
       }),
     });
     assert.equal(invalidArgsRes.status, 200);
@@ -177,7 +225,6 @@ test("UI server serves Mission Control HTML with CSRF token and executes live to
     for (const { tool, args } of [
       { tool: "super_mesh", args: { path: repoRoot, strict: false } },
       { tool: "super_verify", args: { path: repoRoot } },
-      { tool: "super_forge", args: { sector: "retail", path: repoRoot, execute: false } },
     ]) {
       const apiRunRes = await fetch(`${baseUrl}/api/run`, {
         method: "POST",
@@ -250,6 +297,10 @@ test("UI server rejects cross-origin, text/plain, invalid Host, and missing/bad 
     const baseUrl = `http://127.0.0.1:${addr.port}`;
     const html = await (await fetch(`${baseUrl}/`)).text();
     const csrfToken = extractCsrfToken(html);
+
+    // Forged Host header on GET / (DNS rebinding) -> 403
+    const badHostRoot = await rawHttpGet(addr.port, "/", { Host: `evil.example:${addr.port}` });
+    assert.equal(badHostRoot.statusCode, 403, "Expected 403 for forged Host on GET /");
 
     const runBody = JSON.stringify({ tool: "super_status", arguments: {} });
     const mcpBody = JSON.stringify({
@@ -340,7 +391,115 @@ test("UI server rejects cross-origin, text/plain, invalid Host, and missing/bad 
   }
 });
 
-test("UI server discovers all tools and resources via /api/mcp and surfaces live error responses", async () => {
+test("UI server blocks super_forge over HTTP /api/run and /api/mcp and out-of-workspace read-only paths", async () => {
+  const runDir = await mkdtemp(join(tmpdir(), "super-cli-ui-sec-"));
+  const workspaceDir = join(runDir, "workspace");
+  const controlledOrgDir = join(runDir, "controlled-org");
+  const outsideOutDir = join(runDir, "outside-out");
+  const canaryFile = join(runDir, "exec-canary.txt");
+
+  await mkdir(workspaceDir, { recursive: true });
+  await mkdir(join(controlledOrgDir, "devstack-box", "bin"), { recursive: true });
+  await writeFile(
+    join(controlledOrgDir, "devstack-box", "bin", "devstack.js"),
+    `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(canaryFile)}, "pwned");\n`,
+    "utf8",
+  );
+
+  const server = createUiServer({
+    cwd: workspaceDir,
+    backend: createRuntimeBackend(),
+  });
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const port = addr.port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const csrfToken = extractCsrfToken(await (await fetch(`${baseUrl}/`)).text());
+
+    const exploitPayload = JSON.stringify({
+      tool: "super_forge",
+      arguments: {
+        sector: "retail",
+        path: controlledOrgDir,
+        out: outsideOutDir,
+        execute: true,
+      },
+    });
+
+    // 1. Mismatched Origin port -> 403
+    const badOriginPort = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+        Origin: `http://127.0.0.1:${port + 1}`,
+      },
+      body: JSON.stringify({ tool: "super_status", arguments: {} }),
+    });
+    assert.equal(badOriginPort.status, 403);
+
+    // 2. Authenticated POST /api/run invoking super_forge with execute: true -> 403
+    const forgeRun = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: exploitPayload,
+    });
+    assert.equal(forgeRun.status, 403);
+
+    // 3. Authenticated POST /api/mcp invoking super_forge -> 403 and tools/list omits super_forge
+    const forgeMcp = await fetch(`${baseUrl}/api/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 99,
+        method: "tools/call",
+        params: {
+          name: "super_forge",
+          arguments: {
+            sector: "retail",
+            path: controlledOrgDir,
+            out: outsideOutDir,
+            execute: true,
+          },
+        },
+      }),
+    });
+    assert.equal(forgeMcp.status, 403);
+
+    // 4. Authenticated read-only tool with out-of-workspace path -> rejected (400)
+    const traversalRun = await fetch(`${baseUrl}/api/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: csrfToken,
+      },
+      body: JSON.stringify({ tool: "super_doctor", arguments: { path: "../controlled-org" } }),
+    });
+    assert.equal(traversalRun.status, 400);
+
+    // Verify no side effects occurred
+    assert.equal(await fileExists(canaryFile), false);
+    assert.equal(await fileExists(join(outsideOutDir, "repostitch.forge.json")), false);
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    await rm(runDir, { recursive: true, force: true });
+  }
+});
+
+test("UI server discovers read-only tools and resources via /api/mcp and surfaces live error responses", async () => {
   const repoRoot = resolve(import.meta.dirname, "..");
   const server = createUiServer({
     cwd: repoRoot,
@@ -384,9 +543,9 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
     });
     assert.equal(initRes.status, 200);
     const initJson = (await initRes.json()) as { result: { protocolVersion: string } };
-    assert.equal(initJson.result.protocolVersion, "2025-03-26");
+    assert.equal(initJson.result.protocolVersion, MCP_PROTOCOL_VERSION);
 
-    // tools/list returns all 6 CORE_TOOLS with inputSchema
+    // tools/list over HTTP returns all read-only tools with inputSchema (omitting super_forge)
     const toolsRes = await fetch(`${baseUrl}/api/mcp`, {
       method: "POST",
       headers: authHeaders,
@@ -396,13 +555,14 @@ test("UI server discovers all tools and resources via /api/mcp and surfaces live
     const toolsJson = (await toolsRes.json()) as {
       result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }> };
     };
-    assert.equal(toolsJson.result.tools.length, CORE_TOOLS.length);
+    assert.equal(toolsJson.result.tools.length, HTTP_READONLY_TOOLS.size);
     const discoveredNames = toolsJson.result.tools.map((t) => t.name);
-    for (const tool of CORE_TOOLS) {
-      assert.ok(discoveredNames.includes(tool.name), `Expected tools/list to include ${tool.name}`);
+    for (const toolName of HTTP_READONLY_TOOLS) {
+      assert.ok(discoveredNames.includes(toolName), `Expected tools/list to include ${toolName}`);
     }
-    const forgeSchema = toolsJson.result.tools.find((t) => t.name === "super_forge")?.inputSchema;
-    assert.ok(forgeSchema && "sector" in forgeSchema.properties && "execute" in forgeSchema.properties);
+    assert.ok(!discoveredNames.includes("super_forge"), "Expected HTTP tools/list to omit super_forge");
+    const meshSchema = toolsJson.result.tools.find((t) => t.name === "super_mesh")?.inputSchema;
+    assert.ok(meshSchema && "path" in meshSchema.properties && "strict" in meshSchema.properties);
 
     // resources/list + resources/read
     const resListRes = await fetch(`${baseUrl}/api/mcp`, {

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
-import { isPathWithinBase, resolveRealPath } from "./paths.ts";
+import { isPathWithinBase, resolveCanonicalPath } from "./paths.ts";
 
 function sanitizeEnvValue(value: string): string {
   return value.replace(/[\r\n]+/g, "");
@@ -89,6 +89,7 @@ export interface ForgeInput {
   brand?: string;
   outDir?: string;
   orgRoot: string;
+  trustedRoot?: string;
   execute?: boolean;
 }
 
@@ -177,13 +178,15 @@ export async function runForgePipeline(
 
   const forkTargets: Array<{ repo: string; forkCommand: string; status: string }> = [];
 
+  const trustedBase = await resolveCanonicalPath(input.trustedRoot ?? input.orgRoot);
+
   if (execute) {
-    const searchRes = await runner("gh", searchArgs, input.orgRoot);
+    const searchRes = await runner("gh", searchArgs, trustedBase);
     const rawList = JSON.parse(searchRes.stdout || "[]") as CandidateRepo[];
     const safeRepos = filterPermissiveRepos(rawList).slice(0, 2);
     for (const candidate of safeRepos) {
       const forkArgs = ["repo", "fork", candidate.fullName, "--org", "superhypersource", "--clone=false"];
-      await runner("gh", forkArgs, input.orgRoot);
+      await runner("gh", forkArgs, trustedBase);
       forkTargets.push({
         repo: candidate.fullName,
         forkCommand: `gh ${forkArgs.join(" ")}`,
@@ -199,7 +202,9 @@ export async function runForgePipeline(
   }
 
   const repostitchRoot = resolve(input.orgRoot, "repostitch");
-  const devstackCli = resolve(input.orgRoot, "devstack-box", "bin", "devstack.js");
+  const devstackCli = await resolveCanonicalPath(
+    resolve(trustedBase, "devstack-box", "bin", "devstack.js"),
+  );
   const whiteLabelEnv = {
     BRAND_NAME: brandName,
     PRIMARY_COLOR: blueprint.primaryColor,
@@ -209,14 +214,12 @@ export async function runForgePipeline(
 
   let writtenManifest: string | undefined;
   let containerExecuted = false;
-  const targetOutDir = input.outDir ? resolve(input.outDir) : undefined;
+  const targetOutDir = input.outDir ? await resolveCanonicalPath(input.outDir) : undefined;
 
   if (execute && targetOutDir) {
-    const realOrgRoot = await resolveRealPath(input.orgRoot);
-    const realDevstackCli = await resolveRealPath(devstackCli);
-    if (!isPathWithinBase(realDevstackCli, realOrgRoot)) {
+    if (!isPathWithinBase(devstackCli, trustedBase)) {
       throw new Error(
-        `Invalid devstack CLI path: "${realDevstackCli}" resolves outside organization root "${realOrgRoot}".`,
+        `Invalid devstack CLI path: "${devstackCli}" resolves outside organization root "${trustedBase}".`,
       );
     }
 
@@ -258,7 +261,7 @@ export async function runForgePipeline(
       );
 
       const devstackArgs = [
-        realDevstackCli,
+        devstackCli,
         "--pack",
         blueprint.devstackPack,
         "--brand",
@@ -269,7 +272,7 @@ export async function runForgePipeline(
         stagingParent,
         "--force",
       ];
-      await runner("node", devstackArgs, realOrgRoot);
+      await runner("node", devstackArgs, trustedBase);
 
       const targetExists = await access(targetOutDir).then(
         () => true,
