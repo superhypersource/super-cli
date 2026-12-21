@@ -20,6 +20,7 @@ jobs:
       install-command: 'npm ci'
       cache-npm: true
       test-command: 'npm run typecheck && npm test'
-      build-command: ''
+      build-command: 'npm run build'
       package-tarball: true
+      tarball-smoke-command: './node_modules/.bin/super --help > /dev/null && ./node_modules/.bin/super doctor --json --path "${GITHUB_WORKSPACE:-.}" > /dev/null'
       generate-provenance: true
