@@ -30,6 +30,10 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
     name: tool.name,
     description: tool.description,
     inputSchema: tool.inputSchema,
+    annotations: {
+      readOnlyHint: tool.readOnly,
+      destructiveHint: tool.mutating,
+    },
   }));
 
   return `
@@ -133,21 +137,47 @@ function buildDemoRuntimeScript(cliName: string, cliVersion: string): string {
         const brand = (typeof safeArgs.brand === 'string' && safeArgs.brand.trim()) || 'SuperBrand';
         const out = (typeof safeArgs.out === 'string' && safeArgs.out.trim()) || './dist-forge';
         const execute = Boolean(safeArgs.execute);
+        const query = safeArgs.query || ('topic:' + sector + ' license:mit');
+        if (execute && !safeArgs.confirmationToken) {
+          return {
+            ok: false,
+            summary: 'Forge [failed] (' + sector + ') -> Missing confirmation token: run dry-run first.',
+            data: { mode: 'executed', sector, error: 'Missing confirmation token' }
+          };
+        }
         return {
           ok: true,
-          summary: 'Forge [' + (execute ? 'execute' : 'dry-run') + '] (' + sector + ') -> Verify PASSED',
+          summary: 'Forge [' + (execute ? 'executed' : 'dry-run') + '] (' + sector + ') -> Verify PASSED',
           data: {
-            mode: execute ? 'execute' : 'dry-run',
+            mode: execute ? 'executed' : 'dry-run',
             sector: { id: sector },
-            brand,
-            outDir: out,
-            query: safeArgs.query || ('topic:' + sector + ' license:mit'),
+            brandName: brand,
+            ...(execute ? {} : {
+              confirmationToken: 'demo-confirm-' + sector + '-token',
+              confirmationExpiresAt: new Date(Date.now() + 300000).toISOString()
+            }),
             backend: 'pages-demo',
             stages: {
-              discover: { executed: execute, candidates: 3 },
-              assemble: { executed: execute, brand },
-              containerize: { executed: execute, outputDir: out },
-              verify: { ok: true }
+              discoverAndFork: {
+                searchCommand: 'gh search repos --license mit -- ' + query,
+                forkTargets: [
+                  {
+                    repo: '<discovered-mit-or-apache-repo>',
+                    forkCommand: 'gh repo fork <owner/repo> --org superhypersource --clone=false',
+                    status: execute ? 'forked-to-superhypersource' : 'planned (dry-run)'
+                  }
+                ]
+              },
+              stitchAssembly: {
+                preset: 'saas',
+                whiteLabelEnv: { BRAND_NAME: brand }
+              },
+              containerize: {
+                devstackCommand: 'node devstack.js --pack ' + sector + '-box --brand "' + brand + '" --out "' + out + '" --force',
+                pack: sector + '-box',
+                executed: execute,
+                outputDir: out
+              }
             }
           }
         };
@@ -893,6 +923,69 @@ ${SYNCED_TOKENS_CSS}
       gap: 6px;
     }
 
+    .forge-confirm-panel {
+      border-radius: 6px;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      background: var(--amber-soft);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .forge-confirm-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .forge-confirm-title {
+      font-weight: 600;
+      font-size: 12.5px;
+      color: var(--amber);
+    }
+
+    .forge-plan-summary {
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--text-primary);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 8px 10px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 140px;
+      overflow: auto;
+    }
+
+    .forge-confirm-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn-confirm-danger {
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 5px;
+      border: 1px solid rgba(245, 158, 11, 0.7);
+      background: rgba(245, 158, 11, 0.18);
+      color: var(--amber);
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-confirm-danger:hover {
+      background: rgba(245, 158, 11, 0.3);
+      border-color: var(--amber);
+    }
+
     .error-panel-head {
       display: flex;
       align-items: center;
@@ -1106,7 +1199,10 @@ ${SYNCED_TOKENS_CSS}
           <div class="mcp-split">
             <div class="mcp-pane">
               <div id="mcp-tool-meta" class="tool-meta">
-                <div id="mcp-tool-title" class="tool-meta-name">Loading tools…</div>
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                  <div id="mcp-tool-title" class="tool-meta-name">Loading tools…</div>
+                  <span id="mcp-tool-safety-pill" class="pill pill-emerald">READ-ONLY</span>
+                </div>
                 <div id="mcp-tool-desc" class="tool-meta-desc">Discovering capabilities via tools/list.</div>
               </div>
 
@@ -1135,6 +1231,17 @@ ${SYNCED_TOKENS_CSS}
                   <span id="mcp-error-code" class="pill pill-rose"></span>
                 </div>
                 <div id="mcp-error-message" class="error-panel-body"></div>
+              </div>
+              <div id="forge-confirm-panel" class="forge-confirm-panel hidden" role="region" aria-label="Forge dry-run confirmation">
+                <div class="forge-confirm-head">
+                  <span class="forge-confirm-title">Dry-Run Plan Ready — Explicit Confirmation Required</span>
+                  <span id="forge-confirm-expiry" class="pill pill-amber">SINGLE-USE TOKEN</span>
+                </div>
+                <pre id="forge-plan-summary" class="forge-plan-summary mono"></pre>
+                <div class="forge-confirm-actions">
+                  <button id="forge-confirm-execute-btn" type="button" class="btn-confirm-danger">Confirm &amp; Execute Live Forge</button>
+                  <button id="forge-cancel-btn" type="button" class="btn-secondary">Cancel</button>
+                </div>
               </div>
               <pre id="mcp-res" class="pre-out mcp-editor" style="overflow: auto;"></pre>
             </div>
@@ -1195,12 +1302,14 @@ ${SYNCED_TOKENS_CSS}
     let formStateByTool = Object.create(null);
     let rawModified = false;
     let activeResourceUri = '';
+    let pendingForgePlan = null;
 
     const workspaceEl = document.getElementById('workspace-path');
     const cliTabsEl = document.getElementById('cli-cmd-tabs');
     const cliOutputEl = document.getElementById('cli-output');
     const mcpSelectEl = document.getElementById('mcp-tool-select');
     const mcpToolTitleEl = document.getElementById('mcp-tool-title');
+    const mcpToolSafetyPillEl = document.getElementById('mcp-tool-safety-pill');
     const mcpToolDescEl = document.getElementById('mcp-tool-desc');
     const mcpFormEl = document.getElementById('mcp-tool-form');
     const mcpRawWrapEl = document.getElementById('mcp-raw-wrap');
@@ -1208,6 +1317,9 @@ ${SYNCED_TOKENS_CSS}
     const mcpResEl = document.getElementById('mcp-res');
     const mcpResStatusEl = document.getElementById('mcp-res-status');
     const mcpLatencyEl = document.getElementById('mcp-latency');
+    const forgeConfirmPanelEl = document.getElementById('forge-confirm-panel');
+    const forgePlanSummaryEl = document.getElementById('forge-plan-summary');
+    const forgeConfirmExpiryEl = document.getElementById('forge-confirm-expiry');
     const mcpResourcesListEl = document.getElementById('mcp-resources-list');
     const mcpResourceUriEl = document.getElementById('mcp-resource-uri');
     const mcpResourceMimeEl = document.getElementById('mcp-resource-mime');
@@ -1383,6 +1495,70 @@ ${SYNCED_TOKENS_CSS}
       return discoveredTools.find((t) => t.name === name) || null;
     }
 
+    function isToolReadOnly(tool) {
+      return Boolean(tool && tool.annotations && tool.annotations.readOnlyHint === true);
+    }
+
+    function clearPendingForgePlan() {
+      pendingForgePlan = null;
+      if (forgeConfirmPanelEl) {
+        forgeConfirmPanelEl.classList.add('hidden');
+      }
+      if (forgePlanSummaryEl) {
+        forgePlanSummaryEl.textContent = '';
+      }
+    }
+
+    function showPendingForgePlan(plan) {
+      pendingForgePlan = plan;
+      if (!forgeConfirmPanelEl || !forgePlanSummaryEl) return;
+      const lines = [
+        'Sector: ' + (plan.sector || 'retail') + ' | Brand: ' + (plan.brand || 'studio'),
+        'Search: ' + (plan.searchCommand || 'gh search repos'),
+        'Fork:   ' + (plan.forkCommand || 'gh repo fork <owner/repo> --org superhypersource --clone=false'),
+        'Stack:  ' + (plan.devstackCommand || 'devstack-box'),
+      ];
+      if (plan.outputDir) {
+        lines.push('Output: ' + plan.outputDir);
+      }
+      lines.push('Token:  ' + plan.token.slice(0, 8) + '… (single-use)');
+      forgePlanSummaryEl.textContent = lines.join('\\n');
+      if (forgeConfirmExpiryEl) {
+        forgeConfirmExpiryEl.textContent = plan.expiresAt ? ('EXPIRES ' + plan.expiresAt) : 'SINGLE-USE TOKEN';
+      }
+      forgeConfirmPanelEl.classList.remove('hidden');
+    }
+
+    function extractForgeDryRunPlan(mcpJson, baseArgs) {
+      if (!mcpJson || !mcpJson.result || mcpJson.result.isError === true) return null;
+      const content = Array.isArray(mcpJson.result.content) ? mcpJson.result.content : [];
+      const firstText = content.find((c) => c && typeof c.text === 'string');
+      if (!firstText) return null;
+      try {
+        const parsed = JSON.parse(firstText.text);
+        const data = parsed && parsed.data;
+        if (!data || data.mode !== 'dry-run' || typeof data.confirmationToken !== 'string') {
+          return null;
+        }
+        const discover = data.stages && data.stages.discoverAndFork;
+        const containerize = data.stages && data.stages.containerize;
+        const firstFork = discover && Array.isArray(discover.forkTargets) ? discover.forkTargets[0] : null;
+        return {
+          token: data.confirmationToken,
+          expiresAt: typeof data.confirmationExpiresAt === 'string' ? data.confirmationExpiresAt : '',
+          sector: (data.sector && data.sector.id) || baseArgs.sector || 'retail',
+          brand: data.brandName || baseArgs.brand || '',
+          searchCommand: discover && discover.searchCommand ? discover.searchCommand : '',
+          forkCommand: firstFork && firstFork.forkCommand ? firstFork.forkCommand : '',
+          devstackCommand: containerize && containerize.devstackCommand ? containerize.devstackCommand : '',
+          outputDir: (containerize && containerize.outputDir) || baseArgs.out || '',
+          baseArgs
+        };
+      } catch {
+        return null;
+      }
+    }
+
     function getDefaultFormState(tool) {
       const state = Object.create(null);
       const props = (tool && tool.inputSchema && tool.inputSchema.properties) || {};
@@ -1453,6 +1629,7 @@ ${SYNCED_TOKENS_CSS}
 
     function renderToolForm(tool) {
       mcpFormEl.innerHTML = '';
+      clearPendingForgePlan();
       if (!tool) {
         mcpToolTitleEl.textContent = 'No tools discovered';
         mcpToolDescEl.textContent = 'Check server connection or error details.';
@@ -1461,6 +1638,11 @@ ${SYNCED_TOKENS_CSS}
 
       mcpToolTitleEl.textContent = tool.name;
       mcpToolDescEl.textContent = tool.description || 'No description provided.';
+      if (mcpToolSafetyPillEl) {
+        const readOnly = isToolReadOnly(tool);
+        mcpToolSafetyPillEl.textContent = readOnly ? 'READ-ONLY' : 'MUTATING';
+        mcpToolSafetyPillEl.className = readOnly ? 'pill pill-emerald' : 'pill pill-amber';
+      }
 
       const schema = tool.inputSchema || { type: 'object', properties: {} };
       const properties = schema.properties || {};
@@ -1498,6 +1680,7 @@ ${SYNCED_TOKENS_CSS}
           if (isRequired) checkbox.required = true;
           checkbox.addEventListener('change', () => {
             state[propName] = checkbox.checked;
+            if (tool.name === 'super_forge') clearPendingForgePlan();
             syncRawEditorFromForm();
           });
 
@@ -1563,6 +1746,7 @@ ${SYNCED_TOKENS_CSS}
           if (isRequired) input.required = true;
           input.addEventListener('input', () => {
             state[propName] = input.value;
+            if (tool.name === 'super_forge') clearPendingForgePlan();
             syncRawEditorFromForm();
           });
 
@@ -1767,8 +1951,79 @@ ${SYNCED_TOKENS_CSS}
       return firstText.text;
     }
 
-    async function sendMcp() {
+    async function dispatchMcpPayload(payload, options) {
+      const opts = options || {};
       const started = performance.now();
+      hideErrorPanel('mcp');
+
+      const outcome = await postMcp(payload);
+      const elapsed = (performance.now() - started).toFixed(1) + 'ms';
+      mcpLatencyEl.textContent = elapsed;
+
+      if (!outcome.ok) {
+        mcpResStatusEl.className = 'pill pill-rose';
+        mcpResStatusEl.textContent = outcome.errorCode || 'ERROR';
+        showErrorPanel('mcp', outcome.errorTitle || 'MCP Request Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Request failed');
+        mcpResEl.textContent = outcome.json
+          ? JSON.stringify(outcome.json, null, 2)
+          : (outcome.rawText || '');
+        return outcome;
+      }
+
+      const json = outcome.json;
+      mcpResEl.textContent = JSON.stringify(json, null, 2);
+
+      if (json.error) {
+        const codeLabel = 'RPC ' + json.error.code;
+        mcpResStatusEl.className = 'pill pill-rose';
+        mcpResStatusEl.textContent = codeLabel;
+        showErrorPanel(
+          'mcp',
+          'JSON-RPC Error (' + json.error.code + ')',
+          codeLabel,
+          json.error.message || 'Unknown JSON-RPC error'
+        );
+        return outcome;
+      }
+
+      if (json.result && json.result.isError === true) {
+        mcpResStatusEl.className = 'pill pill-rose';
+        mcpResStatusEl.textContent = 'isError: true';
+        showErrorPanel(
+          'mcp',
+          'Tool Execution Error',
+          'isError',
+          extractToolErrorMessage(json.result)
+        );
+        return outcome;
+      }
+
+      mcpResStatusEl.className = IS_DEMO_MODE ? 'pill pill-amber' : 'pill pill-emerald';
+      mcpResStatusEl.textContent = opts.interceptedDryRun
+        ? 'PLAN READY'
+        : (IS_DEMO_MODE ? 'DEMO OK' : 'OK');
+
+      if (
+        payload &&
+        payload.method === 'tools/call' &&
+        payload.params &&
+        payload.params.name === 'super_forge'
+      ) {
+        const submittedArgs = Object.assign({}, (payload.params.arguments || {}));
+        delete submittedArgs.execute;
+        delete submittedArgs.confirmationToken;
+        const plan = extractForgeDryRunPlan(json, submittedArgs);
+        if (plan) {
+          showPendingForgePlan(plan);
+        } else {
+          clearPendingForgePlan();
+        }
+      }
+      return outcome;
+    }
+
+    async function sendMcp(options) {
+      const opts = options || {};
       hideErrorPanel('mcp');
 
       let payload;
@@ -1801,50 +2056,33 @@ ${SYNCED_TOKENS_CSS}
         }
       }
 
-      const outcome = await postMcp(payload);
-      const elapsed = (performance.now() - started).toFixed(1) + 'ms';
-      mcpLatencyEl.textContent = elapsed;
-
-      if (!outcome.ok) {
-        mcpResStatusEl.className = 'pill pill-rose';
-        mcpResStatusEl.textContent = outcome.errorCode || 'ERROR';
-        showErrorPanel('mcp', outcome.errorTitle || 'MCP Request Error', outcome.errorCode || 'ERROR', outcome.errorMessage || 'Request failed');
-        mcpResEl.textContent = outcome.json
-          ? JSON.stringify(outcome.json, null, 2)
-          : (outcome.rawText || '');
+      // Require explicit dry-run review & confirmation before live super_forge execution.
+      if (
+        !opts.confirmedForge &&
+        payload &&
+        payload.method === 'tools/call' &&
+        payload.params &&
+        payload.params.name === 'super_forge' &&
+        payload.params.arguments &&
+        payload.params.arguments.execute === true
+      ) {
+        const dryRunArgs = Object.assign({}, payload.params.arguments, { execute: false });
+        delete dryRunArgs.confirmationToken;
+        const dryRunPayload = {
+          jsonrpc: '2.0',
+          id: nextRpcId(),
+          method: 'tools/call',
+          params: {
+            name: 'super_forge',
+            arguments: dryRunArgs
+          }
+        };
+        mcpReqEl.value = JSON.stringify(dryRunPayload, null, 2);
+        await dispatchMcpPayload(dryRunPayload, { interceptedDryRun: true });
         return;
       }
 
-      const json = outcome.json;
-      mcpResEl.textContent = JSON.stringify(json, null, 2);
-
-      if (json.error) {
-        const codeLabel = 'RPC ' + json.error.code;
-        mcpResStatusEl.className = 'pill pill-rose';
-        mcpResStatusEl.textContent = codeLabel;
-        showErrorPanel(
-          'mcp',
-          'JSON-RPC Error (' + json.error.code + ')',
-          codeLabel,
-          json.error.message || 'Unknown JSON-RPC error'
-        );
-        return;
-      }
-
-      if (json.result && json.result.isError === true) {
-        mcpResStatusEl.className = 'pill pill-rose';
-        mcpResStatusEl.textContent = 'isError: true';
-        showErrorPanel(
-          'mcp',
-          'Tool Execution Error',
-          'isError',
-          extractToolErrorMessage(json.result)
-        );
-        return;
-      }
-
-      mcpResStatusEl.className = IS_DEMO_MODE ? 'pill pill-amber' : 'pill pill-emerald';
-      mcpResStatusEl.textContent = IS_DEMO_MODE ? 'DEMO OK' : 'OK';
+      await dispatchMcpPayload(payload, opts);
     }
 
     async function loadResourcesList() {
@@ -2138,15 +2376,45 @@ ${SYNCED_TOKENS_CSS}
       void sendMcp();
     });
 
+    document.getElementById('forge-confirm-execute-btn').addEventListener('click', async () => {
+      if (!pendingForgePlan) return;
+      const plan = pendingForgePlan;
+      clearPendingForgePlan();
+      const confirmedPayload = {
+        jsonrpc: '2.0',
+        id: nextRpcId(),
+        method: 'tools/call',
+        params: {
+          name: 'super_forge',
+          arguments: Object.assign({}, plan.baseArgs, {
+            execute: true,
+            confirmationToken: plan.token
+          })
+        }
+      };
+      mcpReqEl.value = JSON.stringify(confirmedPayload, null, 2);
+      await dispatchMcpPayload(confirmedPayload, { confirmedForge: true });
+    });
+
+    document.getElementById('forge-cancel-btn').addEventListener('click', () => {
+      clearPendingForgePlan();
+    });
+
     document.getElementById('refresh-resources-btn').addEventListener('click', () => {
       void loadResourcesList();
     });
 
     document.getElementById('run-all-btn').addEventListener('click', async () => {
       await refreshOverview();
-      await runCliTab();
+      const activeCliTool = getToolByName(activeCliToolName);
+      if (isToolReadOnly(activeCliTool)) {
+        await runCliTab();
+      }
       if (activeInspectorTab === 'tools') {
-        await sendMcp();
+        const activeTool = getToolByName(activeToolName);
+        if (editorMode === 'form' && isToolReadOnly(activeTool)) {
+          await sendMcp();
+        }
       } else if (activeResourceUri) {
         await readResource(activeResourceUri);
       }
@@ -2156,8 +2424,12 @@ ${SYNCED_TOKENS_CSS}
       const discovered = await discoverCapabilities();
       await refreshOverview();
       if (discovered && discoveredTools.length > 0) {
-        await runCliTab();
-        await sendMcp();
+        if (isToolReadOnly(getToolByName(activeCliToolName))) {
+          await runCliTab();
+        }
+        if (editorMode === 'form' && isToolReadOnly(getToolByName(activeToolName))) {
+          await sendMcp();
+        }
       }
     }
 

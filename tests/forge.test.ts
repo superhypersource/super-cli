@@ -61,10 +61,26 @@ test("runForgePipeline produces dry-run plan and executes with mock runner", asy
     assert.equal(dry.mode, "dry-run");
     assert.equal(dry.stages.containerize.pack, "dukaan-box");
     assert.equal(dry.stages.stitchAssembly.whiteLabelEnv.BRAND_NAME, "Gupta Kirana");
+    assert.equal(typeof dry.confirmationToken, "string");
+    assert.ok((dry.confirmationToken ?? "").length >= 32);
+
+    const coachingDry = await runForgePipeline({
+      sector: "coaching",
+      brand: "Apex Academy",
+      orgRoot,
+      execute: false,
+    });
+    assert.ok(coachingDry.confirmationToken);
 
     const calls: Array<{ cmd: string; args: string[] }> = [];
     const executed = await runForgePipeline(
-      { sector: "coaching", brand: "Apex Academy", orgRoot, execute: true },
+      {
+        sector: "coaching",
+        brand: "Apex Academy",
+        orgRoot,
+        execute: true,
+        confirmationToken: coachingDry.confirmationToken,
+      },
       async (cmd, args) => {
         calls.push({ cmd, args });
         if (cmd === "gh" && args[0] === "search") {
@@ -174,6 +190,13 @@ test("runForgePipeline fails fast on gh repo fork errors, leaves targetOutDir em
       return { stdout: "", stderr: "" };
     };
 
+    const dryForFail = await runForgePipeline({
+      sector: "healthcare",
+      brand: "CarePlus",
+      outDir: targetOutDir,
+      orgRoot,
+      execute: false,
+    });
     await assert.rejects(
       runForgePipeline(
         {
@@ -182,6 +205,7 @@ test("runForgePipeline fails fast on gh repo fork errors, leaves targetOutDir em
           outDir: targetOutDir,
           orgRoot,
           execute: true,
+          confirmationToken: dryForFail.confirmationToken,
         },
         failingRunner,
       ),
@@ -194,6 +218,24 @@ test("runForgePipeline fails fast on gh repo fork errors, leaves targetOutDir em
     assert.equal(entries.some((e) => e.startsWith(".super-forge-stage-")), false);
 
     // super_forge must return ok: false when Stage 1 fails
+    const dryToolRes = await executeCoreTool(
+      "super_forge",
+      {
+        sector: "healthcare",
+        brand: "CarePlus",
+        out: targetOutDir,
+        execute: false,
+      },
+      {
+        cwd: join(orgRoot, "super-cli"),
+        allowedBaseDir: orgRoot,
+        backend: createRuntimeBackend(),
+        commandRunner: failingRunner,
+      },
+    );
+    const dryToolToken = (dryToolRes.data as { confirmationToken?: string }).confirmationToken;
+    assert.ok(dryToolToken);
+
     const toolResult = await executeCoreTool(
       "super_forge",
       {
@@ -201,6 +243,7 @@ test("runForgePipeline fails fast on gh repo fork errors, leaves targetOutDir em
         brand: "CarePlus",
         out: targetOutDir,
         execute: true,
+        confirmationToken: dryToolToken,
       },
       {
         cwd: join(orgRoot, "super-cli"),
@@ -222,6 +265,13 @@ test("runForgePipeline stages atomically, rolls back on Stage 3 failure, and rep
   const targetOutDir = join(orgRoot, "forged-retail");
   try {
     // 1. Simulated Stage 3 failure leaves targetOutDir untouched and cleans up staging dir
+    const dryStageFail = await runForgePipeline({
+      sector: "retail",
+      brand: "Gupta Kirana",
+      outDir: targetOutDir,
+      orgRoot,
+      execute: false,
+    });
     await assert.rejects(
       runForgePipeline(
         {
@@ -230,6 +280,7 @@ test("runForgePipeline stages atomically, rolls back on Stage 3 failure, and rep
           outDir: targetOutDir,
           orgRoot,
           execute: true,
+          confirmationToken: dryStageFail.confirmationToken,
         },
         async (cmd, args) => {
           if (cmd === "gh" && args[0] === "search") {
@@ -249,6 +300,13 @@ test("runForgePipeline stages atomically, rolls back on Stage 3 failure, and rep
     assert.equal(entriesAfterFail.some((e) => e.startsWith(".super-forge-stage-")), false);
 
     // 2. Successful Stage 3 atomically swaps staged output into targetOutDir and reports exact --pack command
+    const dryStageOk = await runForgePipeline({
+      sector: "retail",
+      brand: "Gupta Kirana",
+      outDir: targetOutDir,
+      orgRoot,
+      execute: false,
+    });
     const capturedCalls: Array<{ cmd: string; args: string[] }> = [];
     const report = await runForgePipeline(
       {
@@ -257,6 +315,7 @@ test("runForgePipeline stages atomically, rolls back on Stage 3 failure, and rep
         outDir: targetOutDir,
         orgRoot,
         execute: true,
+        confirmationToken: dryStageOk.confirmationToken,
       },
       async (cmd, args) => {
         capturedCalls.push({ cmd, args });
@@ -310,6 +369,14 @@ test("runForgePipeline passes -- before query and strips newlines from brandName
     const maliciousQuery = "--owner=attacker";
     const maliciousBrand = "Acme\nINJECTED_SECRET=evil\r\nEXTRA=1";
 
+    const dryHardening = await runForgePipeline({
+      sector: "retail",
+      query: maliciousQuery,
+      brand: maliciousBrand,
+      outDir,
+      orgRoot,
+      execute: false,
+    });
     await runForgePipeline(
       {
         sector: "retail",
@@ -318,6 +385,7 @@ test("runForgePipeline passes -- before query and strips newlines from brandName
         outDir,
         orgRoot,
         execute: true,
+        confirmationToken: dryHardening.confirmationToken,
       },
       async (cmd, args) => {
         calls.push({ cmd, args });
@@ -357,6 +425,13 @@ test("runForgePipeline rejects devstackCli symlink escaping orgRoot without crea
     await writeFile(outsideScript, "process.exit(1);\n", "utf8");
     await symlink(outsideScript, join(orgRoot, "devstack-box", "bin", "devstack.js"));
 
+    const drySymlink = await runForgePipeline({
+      sector: "retail",
+      brand: "SafeBrand",
+      outDir,
+      orgRoot,
+      execute: false,
+    });
     let nodeCalled = false;
     await assert.rejects(
       () =>
@@ -367,6 +442,7 @@ test("runForgePipeline rejects devstackCli symlink escaping orgRoot without crea
             outDir,
             orgRoot,
             execute: true,
+            confirmationToken: drySymlink.confirmationToken,
           },
           async (cmd, args) => {
             if (cmd === "node") nodeCalled = true;
@@ -435,6 +511,109 @@ test("super_forge tool blocks out and path escaping the active workspace", async
     );
     assert.equal(pathSymlinkRes.ok, false);
     assert.match(pathSymlinkRes.summary, /Validation error/i);
+
+    // Read-only path tools (super_doctor, super_secret_scan, super_verify) also enforce workspace boundaries
+    for (const toolName of ["super_doctor", "super_secret_scan", "super_verify"]) {
+      await assert.rejects(
+        executeCoreTool(toolName, { path: "../outside" }, ctx),
+        /escapes allowed workspace/i,
+      );
+      await assert.rejects(
+        executeCoreTool(toolName, { path: "escape-link" }, ctx),
+        /escapes allowed workspace/i,
+      );
+    }
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("super_forge with execute: true requires a matching single-use dry-run confirmation token", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "super-forge-token-"));
+  try {
+    const repoDir = join(tempRoot, "super-cli");
+    await seedRepoFixture(repoDir, { mcpEntry: "src/mcp/server.ts" });
+
+    let runnerCalls = 0;
+    const mockRunner = async (cmd: string, args: string[]) => {
+      runnerCalls += 1;
+      if (cmd === "gh" && args[0] === "search") {
+        return {
+          stdout: JSON.stringify([{ fullName: "open/pos-mit", license: { spdx_id: "MIT" } }]),
+          stderr: "",
+        };
+      }
+      return { stdout: "", stderr: "" };
+    };
+
+    const ctx = {
+      cwd: repoDir,
+      backend: createRuntimeBackend(),
+      commandRunner: mockRunner,
+    };
+
+    // 1. Missing token fails without running gh or node
+    const missingTokenRes = await executeCoreTool(
+      "super_forge",
+      { sector: "retail", brand: "TokenBrand", execute: true },
+      ctx,
+    );
+    assert.equal(missingTokenRes.ok, false);
+    assert.match(missingTokenRes.summary, /confirmation token/i);
+    assert.equal(runnerCalls, 0);
+
+    // 2. Forged token fails without running gh or node
+    const forgedTokenRes = await executeCoreTool(
+      "super_forge",
+      { sector: "retail", brand: "TokenBrand", execute: true, confirmationToken: "forged-token" },
+      ctx,
+    );
+    assert.equal(forgedTokenRes.ok, false);
+    assert.match(forgedTokenRes.summary, /confirmation token/i);
+    assert.equal(runnerCalls, 0);
+
+    // 3. Dry-run issues a confirmation token
+    const dryRes = await executeCoreTool(
+      "super_forge",
+      { sector: "retail", brand: "TokenBrand", execute: false },
+      ctx,
+    );
+    assert.equal(dryRes.ok, true);
+    const token = (dryRes.data as { confirmationToken?: string }).confirmationToken;
+    assert.equal(typeof token, "string");
+    assert.ok((token ?? "").length >= 32);
+    assert.equal(runnerCalls, 0);
+
+    // 4. Token fails if plan parameters differ (e.g. brand changed)
+    const mismatchedRes = await executeCoreTool(
+      "super_forge",
+      { sector: "retail", brand: "DifferentBrand", execute: true, confirmationToken: token },
+      ctx,
+    );
+    assert.equal(mismatchedRes.ok, false);
+    assert.match(mismatchedRes.summary, /does not match/i);
+    assert.equal(runnerCalls, 0);
+
+    // 5. Token succeeds once for exact matching parameters
+    const executedRes = await executeCoreTool(
+      "super_forge",
+      { sector: "retail", brand: "TokenBrand", execute: true, confirmationToken: token },
+      ctx,
+    );
+    assert.equal(executedRes.ok, true);
+    assert.equal((executedRes.data as { mode: string }).mode, "executed");
+    assert.ok(runnerCalls > 0);
+
+    // 6. Replaying the same token fails (strictly single-use)
+    const callsAfterFirst = runnerCalls;
+    const replayRes = await executeCoreTool(
+      "super_forge",
+      { sector: "retail", brand: "TokenBrand", execute: true, confirmationToken: token },
+      ctx,
+    );
+    assert.equal(replayRes.ok, false);
+    assert.match(replayRes.summary, /already-used|invalid/i);
+    assert.equal(runnerCalls, callsAfterFirst);
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }

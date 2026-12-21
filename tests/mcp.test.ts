@@ -383,3 +383,86 @@ test("MCP stdio conformance: initialize, ping, malformed frames, invalid args, m
   assert.equal(responses[9].id, 11);
   assert.equal((responses[9].result as { isError: boolean }).isError, false);
 });
+
+test("MCP handleMcpMessage returns -32602 on inputSchema type, required, enum, and additionalProperties violations", async () => {
+  const ctx = makeContext();
+
+  // Wrong property type (boolean expected, string given)
+  const badBool = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "type-bool",
+      method: "tools/call",
+      params: { name: "super_mesh", arguments: { strict: "yes" } },
+    },
+    ctx,
+  );
+  assert.equal(badBool?.id, "type-bool");
+  assert.equal(badBool?.error?.code, -32602);
+
+  // Wrong property type (string expected, number given)
+  const badString = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "type-str",
+      method: "tools/call",
+      params: { name: "super_doctor", arguments: { path: 12345 } },
+    },
+    ctx,
+  );
+  assert.equal(badString?.id, "type-str");
+  assert.equal(badString?.error?.code, -32602);
+
+  // Missing required property
+  const missingReq = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "missing-req",
+      method: "tools/call",
+      params: { name: "super_mesh_run", arguments: {} },
+    },
+    ctx,
+  );
+  assert.equal(missingReq?.id, "missing-req");
+  assert.equal(missingReq?.error?.code, -32602);
+
+  // Unknown key violating additionalProperties: false
+  const unknownKey = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "unknown-key",
+      method: "tools/call",
+      params: { name: "super_status", arguments: { extra: "nope" } },
+    },
+    ctx,
+  );
+  assert.equal(unknownKey?.id, "unknown-key");
+  assert.equal(unknownKey?.error?.code, -32602);
+
+  // Invalid enum value
+  const badEnum = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "bad-enum",
+      method: "tools/call",
+      params: { name: "super_forge", arguments: { sector: "aerospace" } },
+    },
+    ctx,
+  );
+  assert.equal(badEnum?.id, "bad-enum");
+  assert.equal(badEnum?.error?.code, -32602);
+
+  // tools/list exposes readOnlyHint and destructiveHint annotations
+  const listRes = await handleMcpMessage({ jsonrpc: "2.0", id: "list-ann", method: "tools/list" }, ctx);
+  const tools = (
+    listRes?.result as {
+      tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }>;
+    }
+  ).tools;
+  const statusTool = tools.find((t) => t.name === "super_status");
+  const forgeTool = tools.find((t) => t.name === "super_forge");
+  assert.equal(statusTool?.annotations?.readOnlyHint, true);
+  assert.equal(statusTool?.annotations?.destructiveHint, false);
+  assert.equal(forgeTool?.annotations?.readOnlyHint, false);
+  assert.equal(forgeTool?.annotations?.destructiveHint, true);
+});

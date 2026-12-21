@@ -1,7 +1,8 @@
 import { access, readdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { runForgePipeline } from "./forge.ts";
-import { assertPathWithinBase } from "./paths.ts";
+import { assertPathWithinBase, isPathWithinBase, resolveRealPath } from "./paths.ts";
+import { assertValidToolArguments } from "./schema.ts";
 import { probeMeshNode, runMeshWorkflow } from "../mcp/orchestrator.ts";
 import type {
   CoreToolDefinition,
@@ -54,11 +55,12 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-function resolveTargetDir(rawPath: unknown, fallbackCwd: string): string {
+async function resolveTargetDir(rawPath: unknown, ctx: ToolContext): Promise<string> {
+  const allowedBase = ctx.allowedBaseDir ? resolve(ctx.allowedBaseDir) : resolve(ctx.cwd);
   if (typeof rawPath === "string" && rawPath.trim().length > 0) {
-    return resolve(fallbackCwd, rawPath.trim());
+    return assertPathWithinBase(rawPath.trim(), ctx.cwd, allowedBase, "path");
   }
-  return fallbackCwd;
+  return resolveRealPath(ctx.cwd);
 }
 
 async function findMcpEntryPath(dir: string, name: string): Promise<string | null> {
@@ -168,6 +170,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_status",
     cliCommand: "status",
     description: "Report super-cli runtime version, active backend (TS/Rust), and workspace path.",
+    readOnly: true,
+    mutating: false,
     inputSchema: {
       type: "object",
       properties: {},
@@ -186,6 +190,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_doctor",
     cliCommand: "doctor",
     description: "Check Super & Hyper Open-Source repo readiness (AGENTS.md, LICENSE, design/, .gitignore).",
+    readOnly: true,
+    mutating: false,
     inputSchema: {
       type: "object",
       properties: {
@@ -197,7 +203,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const targetDir = await resolveTargetDir(args.path, ctx);
       const requiredEntries: ReadonlyArray<{ name: string; remediation: string }> = [
         {
           name: "AGENTS.md",
@@ -255,6 +261,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     name: "super_secret_scan",
     cliCommand: "scan",
     description: "Run a dry-run local secret scan across files in a workspace directory.",
+    readOnly: true,
+    mutating: false,
     inputSchema: {
       type: "object",
       properties: {
@@ -266,7 +274,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const targetDir = await resolveTargetDir(args.path, ctx);
       const report = await ctx.backend.scanSecrets(targetDir);
       return {
         ok: report.passed,
@@ -282,6 +290,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     cliCommand: "mesh",
     description:
       "Inspect the superhypersource Neural Mesh across sibling repos (hypergit, repostitch, devstack-box, super-cli) for MCP readiness, Manifesto health, and cross-repo synergy.",
+    readOnly: true,
+    mutating: false,
     inputSchema: {
       type: "object",
       properties: {
@@ -389,6 +399,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     cliCommand: "mesh-run",
     description:
       "Execute a bounded multi-repo MCP workflow across sibling nodes with hop/depth/timeout budgets, cycle detection, cancellation propagation, and structured tracing.",
+    readOnly: false,
+    mutating: true,
     inputSchema: {
       type: "object",
       properties: {
@@ -500,6 +512,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     cliCommand: "verify",
     description:
       "Run super_doctor, super_secret_scan, and super_mesh together on a target repo or forged product.",
+    readOnly: true,
+    mutating: false,
     inputSchema: {
       type: "object",
       properties: {
@@ -515,7 +529,7 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
       additionalProperties: false,
     },
     async execute(args, ctx): Promise<ToolExecutionResult> {
-      const targetDir = resolveTargetDir(args.path, ctx.cwd);
+      const targetDir = await resolveTargetDir(args.path, ctx);
       const [doctor, secretScan, mesh] = await Promise.all([
         executeCoreTool("super_doctor", { path: targetDir }, ctx),
         executeCoreTool("super_secret_scan", { path: targetDir }, ctx),
@@ -540,6 +554,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
     cliCommand: "forge",
     description:
       "Run the 4-stage SuperProduct Factory pipeline: (1) gh search MIT/Apache + hypergit fork, (2) repostitch assembly, (3) devstack-box containerize, (4) doctor/scan/mesh verify.",
+    readOnly: false,
+    mutating: true,
     inputSchema: {
       type: "object",
       properties: {
@@ -567,6 +583,11 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         execute: {
           type: "boolean",
           description: "When true, execute gh search/fork and devstack-box generation; otherwise return dry-run plan.",
+        },
+        confirmationToken: {
+          type: "string",
+          description:
+            "Single-use confirmation token returned by a prior dry-run with identical parameters (required when execute is true).",
         },
       },
       additionalProperties: false,
@@ -626,6 +647,8 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
             outDir: validatedOutDir,
             orgRoot,
             execute: requestedExecute,
+            confirmationToken:
+              typeof args.confirmationToken === "string" ? args.confirmationToken : undefined,
           },
           ctx.commandRunner,
         );
@@ -642,11 +665,16 @@ export const CORE_TOOLS: readonly CoreToolDefinition[] = [
         };
       }
 
-      const defaultVerifyTarget = activeIsRepo
+      const realAllowedBase = await resolveRealPath(allowedBase);
+      const rawDefaultVerifyTarget = activeIsRepo
         ? activeRepoRoot
         : (await pathExists(resolve(orgRoot, "super-cli")))
           ? resolve(orgRoot, "super-cli")
           : ctx.cwd;
+      const realDefaultVerifyTarget = await resolveRealPath(rawDefaultVerifyTarget);
+      const defaultVerifyTarget = isPathWithinBase(realDefaultVerifyTarget, realAllowedBase)
+        ? realDefaultVerifyTarget
+        : ctx.cwd;
 
       const verifyTarget =
         forgeReport.stages.containerize.executed && forgeReport.stages.containerize.outputDir
@@ -699,5 +727,6 @@ export async function executeCoreTool(
   if (!tool) {
     throw new Error(`Unknown tool: ${name}`);
   }
+  assertValidToolArguments(tool.name, tool.inputSchema, args);
   return tool.execute(args, ctx);
 }

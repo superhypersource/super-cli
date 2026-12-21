@@ -2,7 +2,7 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CLI_NAME, CLI_VERSION, createRuntimeBackend } from "./core/runtime.ts";
-import { CORE_TOOLS, findToolByCliCommand } from "./core/tools.ts";
+import { CORE_TOOLS, executeCoreTool, findToolByCliCommand } from "./core/tools.ts";
 import { startMcpStdioServer } from "./mcp/server.ts";
 import { startUiServer } from "./ui/server.ts";
 import type {
@@ -28,6 +28,7 @@ export interface ParsedCliArgs {
   query?: string;
   brand?: string;
   out?: string;
+  confirmToken?: string;
 }
 
 export interface CliIo {
@@ -69,6 +70,13 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       }
       const key = token.slice(2) as "sector" | "query" | "brand" | "out";
       parsed[key] = next;
+      i += 1;
+    } else if (token === "--confirm-token" || token === "--confirmation-token") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error(`Flag ${token} requires a confirmation token value.`);
+      }
+      parsed.confirmToken = next;
       i += 1;
     } else if (token === "--path" || token === "-p") {
       const next = argv[i + 1];
@@ -121,6 +129,7 @@ export function formatHelpText(): string {
     "  --brand <name>     White-label brand name for `forge`",
     "  --out <dir>        Output directory for `forge`",
     "  --execute          Run live gh search/fork and devstack-box generation in `forge`",
+    "  --confirm-token <t> Single-use dry-run confirmation token for `forge --execute`",
     "  --strict           Require multi-node MCP mesh validation in `mesh`",
     "  --probe            Perform live stdio MCP 2025-03-26 handshakes in `mesh`",
     "  --json             Emit structured JSON output",
@@ -296,11 +305,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.brand) toolArgs.brand = args.brand;
   if (args.out) toolArgs.out = args.out;
   if (args.execute) toolArgs.execute = true;
+  if (args.confirmToken) toolArgs.confirmationToken = args.confirmToken;
   if (args.strict) toolArgs.strict = true;
   if (args.probe) toolArgs.probe = true;
   let result: ToolExecutionResult;
   try {
-    result = await tool.execute(toolArgs, ctx);
+    result = await executeCoreTool(tool.name, toolArgs, ctx);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (args.json) {

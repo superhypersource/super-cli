@@ -13,8 +13,8 @@ import {
   SetLevelRequestSchema,
   type JSONRPCMessage,
 } from "@modelcontextprotocol/sdk/types.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { CLI_NAME, CLI_VERSION } from "../core/runtime.ts";
+import { ToolValidationError, validateToolArguments } from "../core/schema.ts";
 import { CORE_TOOLS, executeCoreTool, findToolByName } from "../core/tools.ts";
 import type {
   JsonRpcId,
@@ -37,11 +37,6 @@ export interface McpStdioServerOptions {
   input?: Readable;
   output?: Writable;
 }
-
-const schemaValidator = new AjvJsonSchemaValidator();
-const toolValidators = new Map(
-  CORE_TOOLS.map((tool) => [tool.name, schemaValidator.getValidator(tool.inputSchema)]),
-);
 
 function errorResponse(
   id: JsonRpcId,
@@ -201,6 +196,10 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
+      annotations: {
+        readOnlyHint: tool.readOnly,
+        destructiveHint: tool.mutating,
+      },
     })),
   }));
 
@@ -212,23 +211,10 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
     }
 
     const rawArgs = request.params.arguments;
-    if (
-      rawArgs !== undefined &&
-      (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
-    ) {
-      throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for ${toolName}: expected an object`);
-    }
-
-    const toolArgs = (rawArgs ?? {}) as Record<string, unknown>;
-    const validator = toolValidators.get(toolName);
-    if (validator) {
-      const validation = validator(toolArgs);
-      if (!validation.valid) {
-        throw new McpError(
-          ErrorCode.InvalidParams,
-          `Invalid arguments for ${toolName}: ${validation.errorMessage ?? "schema validation failed"}`,
-        );
-      }
+    const toolArgs = rawArgs === undefined ? {} : rawArgs;
+    const validation = validateToolArguments(toolName, tool.inputSchema, toolArgs);
+    if (!validation.valid) {
+      throw new McpError(ErrorCode.InvalidParams, validation.message);
     }
 
     const meta =
@@ -309,7 +295,7 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
     emitProgress({ progress: 0, total: 2, message: `Starting ${toolName}` });
 
     try {
-      const result = await executeCoreTool(toolName, toolArgs, toolCtx);
+      const result = await executeCoreTool(toolName, toolArgs as Record<string, unknown>, toolCtx);
       if (signal?.aborted) {
         throw new Error("Request cancelled");
       }
@@ -324,6 +310,9 @@ export function createMcpServer(ctx: ToolContext, options: McpHandleOptions = {}
         isError: !result.ok,
       };
     } catch (err) {
+      if (err instanceof ToolValidationError) {
+        throw new McpError(ErrorCode.InvalidParams, err.message);
+      }
       if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
         throw err;
       }
