@@ -282,6 +282,53 @@ test("MCP resources/read returns super://runtime", async () => {
   assert.equal(JSON.parse(result.contents[0].text).backend, "phase1-ts");
 });
 
+test("MCP handleMcpMessage preserves request id on handler (-32603) and tool execution (isError) failures", async () => {
+  const baseBackend = createRuntimeBackend();
+  const throwingCtx = {
+    cwd: resolve(import.meta.dirname, ".."),
+    backend: {
+      ...baseBackend,
+      getInfo: () => {
+        throw new Error("Simulated backend failure");
+      },
+    },
+  };
+
+  // Resource read handler throw -> JSON-RPC -32603 preserving request id
+  const resourceRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "req-42",
+      method: "resources/read",
+      params: { uri: "super://runtime" },
+    },
+    throwingCtx,
+  );
+
+  assert.ok(resourceRes && resourceRes.error);
+  assert.equal(resourceRes.id, "req-42");
+  assert.equal(resourceRes.error.code, -32603);
+  assert.match(resourceRes.error.message, /Simulated backend failure/);
+
+  // Tool execution throw -> MCP isError: true preserving request id (never -32700)
+  const toolRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "req-43",
+      method: "tools/call",
+      params: { name: "super_status", arguments: {} },
+    },
+    throwingCtx,
+  );
+
+  assert.ok(toolRes && toolRes.result);
+  assert.equal(toolRes.id, "req-43");
+  assert.equal(toolRes.error, undefined);
+  const toolResult = toolRes.result as { isError: boolean; content: Array<{ text: string }> };
+  assert.equal(toolResult.isError, true);
+  assert.match(toolResult.content[0].text, /Simulated backend failure/);
+});
+
 test("MCP stdio conformance: initialize, ping, malformed frames, invalid args, missing path, unknown tool, and ordering", async () => {
   const { exitCode, responses, stderr } = await runStdioSession([
     JSON.stringify({

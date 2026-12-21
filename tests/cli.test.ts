@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -268,6 +269,74 @@ test("invoking src/cli.ts via symlink with --help prints all core commands and e
     }
   } finally {
     await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runCli catches tool.execute runtime errors with structured output and exit code 1", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const throwingFindTool = () => ({
+    name: "super_boom",
+    cliCommand: "boom",
+    description: "test boom tool",
+    inputSchema: { type: "object" as const, properties: {} },
+    execute: async () => {
+      throw new Error("Simulated tool crash");
+    },
+  });
+
+  // Plain text mode -> stderr structured message, no stack trace
+  const plain = createTestIo(repoRoot);
+  const plainCode = await runCli(["boom"], plain.io, { findTool: throwingFindTool });
+  assert.equal(plainCode, 1);
+  assert.equal(plain.out.length, 0);
+  assert.equal(plain.err.length, 1);
+  assert.match(plain.err[0], /Error: \(boom\) Simulated tool crash/);
+  assert.ok(!plain.err[0].includes("at "), "must not dump raw stack trace");
+
+  // --json mode -> structured JSON error object, no stack trace
+  const jsonRun = createTestIo(repoRoot);
+  const jsonCode = await runCli(["boom", "--json"], jsonRun.io, { findTool: throwingFindTool });
+  assert.equal(jsonCode, 1);
+  assert.equal(jsonRun.err.length, 0);
+  const parsed = JSON.parse(jsonRun.out.join("\n")) as {
+    ok: boolean;
+    command: string;
+    summary: string;
+    error: string;
+  };
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.command, "boom");
+  assert.equal(parsed.summary, "Simulated tool crash");
+  assert.equal(parsed.error, "Simulated tool crash");
+});
+
+test("runCli catches startUiServer startup errors (EADDRINUSE) without raw stack trace", async () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  const blocker = createServer();
+  await new Promise<void>((resolveListen) => {
+    blocker.listen(0, "127.0.0.1", () => resolveListen());
+  });
+  try {
+    const addr = blocker.address();
+    assert.ok(addr && typeof addr === "object");
+
+    const { out, err, io } = createTestIo(repoRoot);
+    const code = await runCli(["ui", "--port", String(addr.port), "--json"], io);
+    assert.equal(code, 1);
+    assert.equal(err.length, 0);
+    const parsed = JSON.parse(out.join("\n")) as {
+      ok: boolean;
+      command: string;
+      summary: string;
+      error: string;
+      code?: string;
+    };
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.command, "ui");
+    assert.equal(parsed.code, "EADDRINUSE");
+    assert.ok(parsed.error.length > 0);
+  } finally {
+    await new Promise<void>((resolveClose) => blocker.close(() => resolveClose()));
   }
 });
 

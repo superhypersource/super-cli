@@ -8,6 +8,7 @@ import { startUiServer } from "./ui/server.ts";
 import type {
   DoctorReport,
   MeshReport,
+  RuntimeBackend,
   SecretScanReport,
   ToolContext,
   ToolExecutionResult,
@@ -129,6 +130,50 @@ export function formatHelpText(): string {
   ].join("\n");
 }
 
+export interface RunCliOptions {
+  createBackend?: () => RuntimeBackend;
+  findTool?: typeof findToolByCliCommand;
+}
+
+function extractErrorDetails(err: unknown): { message: string; code?: string } {
+  if (err instanceof Error) {
+    const code =
+      typeof (err as NodeJS.ErrnoException).code === "string"
+        ? (err as NodeJS.ErrnoException).code
+        : undefined;
+    return code ? { message: err.message, code } : { message: err.message };
+  }
+  return { message: String(err) };
+}
+
+function writeCliRuntimeError(
+  io: CliIo,
+  command: string,
+  err: unknown,
+  asJson: boolean,
+): number {
+  const { message, code } = extractErrorDetails(err);
+  if (asJson && command !== "mcp") {
+    io.stdout(
+      JSON.stringify(
+        {
+          ok: false,
+          command,
+          summary: message,
+          error: message,
+          ...(code ? { code } : {}),
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    const codePrefix = code ? `[${code}] ` : "";
+    io.stderr(`Error: (${command}) ${codePrefix}${message}`);
+  }
+  return 1;
+}
+
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -238,7 +283,11 @@ export function formatCliResult(toolName: string, result: ToolExecutionResult): 
   return result.summary;
 }
 
-export async function runCli(argv: string[], io: CliIo): Promise<number> {
+export async function runCli(
+  argv: string[],
+  io: CliIo,
+  options: RunCliOptions = {},
+): Promise<number> {
   let args: ParsedCliArgs;
   try {
     args = parseCliArgs(argv);
@@ -259,31 +308,39 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
   const ctx: ToolContext = {
     cwd: args.path ? args.path : io.cwd,
-    backend: createRuntimeBackend(),
+    backend: (options.createBackend ?? createRuntimeBackend)(),
   };
 
   if (args.command === "mcp") {
-    await startMcpStdioServer(ctx);
-    return 0;
+    try {
+      await startMcpStdioServer(ctx);
+      return 0;
+    } catch (err) {
+      return writeCliRuntimeError(io, "mcp", err, false);
+    }
   }
 
   if (args.command === "ui") {
-    const port = args.port ?? 4173;
-    const server = await startUiServer(ctx, port);
-    const addr = server.address();
-    const boundPort = typeof addr === "object" && addr ? addr.port : port;
-    io.stdout(`Super CLI Mission Control running at http://127.0.0.1:${boundPort}`);
-    await new Promise<void>((resolve) => {
-      const close = () => {
-        server.close(() => resolve());
-      };
-      process.once("SIGINT", close);
-      process.once("SIGTERM", close);
-    });
-    return 0;
+    try {
+      const port = args.port ?? 4173;
+      const server = await startUiServer(ctx, port);
+      const addr = server.address();
+      const boundPort = typeof addr === "object" && addr ? addr.port : port;
+      io.stdout(`Super CLI Mission Control running at http://127.0.0.1:${boundPort}`);
+      await new Promise<void>((resolve) => {
+        const close = () => {
+          server.close(() => resolve());
+        };
+        process.once("SIGINT", close);
+        process.once("SIGTERM", close);
+      });
+      return 0;
+    } catch (err) {
+      return writeCliRuntimeError(io, "ui", err, args.json);
+    }
   }
 
-  const tool = findToolByCliCommand(args.command);
+  const tool = (options.findTool ?? findToolByCliCommand)(args.command);
   if (!tool) {
     io.stderr(`Unknown command: ${args.command}. Run with --help for usage.`);
     return 2;
@@ -298,26 +355,20 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (args.execute) toolArgs.execute = true;
   if (args.strict) toolArgs.strict = true;
   if (args.probe) toolArgs.probe = true;
-  let result: ToolExecutionResult;
+
   try {
-    result = await tool.execute(toolArgs, ctx);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const result = await tool.execute(toolArgs, ctx);
+
     if (args.json) {
-      io.stdout(JSON.stringify({ ok: false, summary: message, error: message }, null, 2));
+      io.stdout(JSON.stringify(result, null, 2));
     } else {
-      io.stderr(`Error: ${message}`);
+      io.stdout(formatCliResult(tool.name, result));
     }
-    return 1;
-  }
 
-  if (args.json) {
-    io.stdout(JSON.stringify(result, null, 2));
-  } else {
-    io.stdout(formatCliResult(tool.name, result));
+    return result.ok ? 0 : 1;
+  } catch (err) {
+    return writeCliRuntimeError(io, args.command, err, args.json);
   }
-
-  return result.ok ? 0 : 1;
 }
 
 function isMainModule(): boolean {
@@ -332,10 +383,17 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
-  const exitCode = await runCli(process.argv.slice(2), {
-    stdout: (line) => process.stdout.write(`${line}\n`),
-    stderr: (line) => process.stderr.write(`${line}\n`),
-    cwd: process.cwd(),
-  });
-  process.exitCode = exitCode;
+  try {
+    const exitCode = await runCli(process.argv.slice(2), {
+      stdout: (line) => process.stdout.write(`${line}\n`),
+      stderr: (line) => process.stderr.write(`${line}\n`),
+      cwd: process.cwd(),
+    });
+    process.exitCode = exitCode;
+  } catch (err) {
+    const { message, code } = extractErrorDetails(err);
+    const codePrefix = code ? `[${code}] ` : "";
+    process.stderr.write(`Error (cli): ${codePrefix}${message}\n`);
+    process.exitCode = 1;
+  }
 }
