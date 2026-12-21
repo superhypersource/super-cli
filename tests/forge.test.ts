@@ -164,7 +164,7 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-test("super_forge rejects out-of-workspace path/out arguments and symlink escapes without writing or executing", async () => {
+test("super_forge rejects out-of-workspace path/out arguments and symlink escapes without writing or executing", async (t) => {
   const runDir = await mkdtemp(join(tmpdir(), "super-cli-forge-sec-"));
   const workspaceDir = join(runDir, "workspace");
   const controlledOrgDir = join(runDir, "controlled-org");
@@ -211,27 +211,41 @@ test("super_forge rejects out-of-workspace path/out arguments and symlink escape
 
     // 3. Dangling symlink inside workspace pointing outside workspace
     const escapeLink = join(workspaceDir, "escape-out");
-    await symlink(outsideOutDir, escapeLink);
-    const symlinkRes = await executeCoreTool(
-      "super_forge",
-      {
-        sector: "retail",
-        out: "escape-out/nested-app",
-        execute: true,
-      },
-      ctx,
-    );
-    assert.equal(symlinkRes.ok, false);
-    assert.match(symlinkRes.summary, /Validation error/i);
+    let symlinkCreated = true;
+    try {
+      await symlink(outsideOutDir, escapeLink);
+    } catch (err) {
+      if (process.platform === "win32" && (err as NodeJS.ErrnoException).code === "EPERM") {
+        symlinkCreated = false;
+      } else {
+        throw err;
+      }
+    }
+    if (symlinkCreated) {
+      const symlinkRes = await executeCoreTool(
+        "super_forge",
+        {
+          sector: "retail",
+          out: "escape-out/nested-app",
+          execute: true,
+        },
+        ctx,
+      );
+      assert.equal(symlinkRes.ok, false);
+      assert.match(symlinkRes.summary, /Validation error/i);
+    }
 
     assert.equal(await pathExists(canaryFile), false);
     assert.equal(await pathExists(join(outsideOutDir, "repostitch.forge.json")), false);
+    if (!symlinkCreated) {
+      t.skip("Creating symlinks on Windows requires Developer Mode or elevated privileges");
+    }
   } finally {
     await rm(runDir, { recursive: true, force: true });
   }
 });
 
-test("runForgePipeline rejects devstackCli resolving outside trustedRoot before writing files or running node", async () => {
+test("runForgePipeline rejects devstackCli resolving outside trustedRoot before writing files or running node", async (t) => {
   const runDir = await mkdtemp(join(tmpdir(), "super-cli-forge-devstack-sec-"));
   const trustedRoot = join(runDir, "trusted-org");
   const externalDir = join(runDir, "external-attacker");
@@ -243,7 +257,15 @@ test("runForgePipeline rejects devstackCli resolving outside trustedRoot before 
     await mkdir(externalDir, { recursive: true });
     const maliciousScript = join(externalDir, "devstack.js");
     await writeFile(maliciousScript, "process.exit(0);\n", "utf8");
-    await symlink(maliciousScript, join(trustedRoot, "devstack-box", "bin", "devstack.js"));
+    try {
+      await symlink(maliciousScript, join(trustedRoot, "devstack-box", "bin", "devstack.js"));
+    } catch (err) {
+      if (process.platform === "win32" && (err as NodeJS.ErrnoException).code === "EPERM") {
+        t.skip("Creating symlinks on Windows requires Developer Mode or elevated privileges");
+        return;
+      }
+      throw err;
+    }
 
     await assert.rejects(
       () =>
