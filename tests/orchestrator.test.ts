@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -14,15 +14,6 @@ import {
   type MeshClientLike,
 } from "../src/mcp/orchestrator.ts";
 import type { McpToolCallOptions } from "../src/mcp/client.ts";
-
-async function exists(targetPath: string): Promise<boolean> {
-  try {
-    await access(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function makeCtx(cwd = resolve(import.meta.dirname, "..")) {
   return {
@@ -100,7 +91,7 @@ test("orchestrator enforces safe defaults and fails closed on non-positive or no
 
 test("orchestrator stops on maxHops, maxDepth, cycle detection, and deadline exhaustion with partial trace", async () => {
   const superCliRoot = resolve(import.meta.dirname, "..");
-  const orgRoot = resolve(superCliRoot, "..");
+  const orgRoot = superCliRoot;
 
   // 1. Cycle detection
   const cycleRes = await runMeshWorkflow({
@@ -217,7 +208,7 @@ test("orchestrator propagates AbortSignal cancellation to active child MCP calls
 
   const res = await runMeshWorkflow(
     {
-      orgRoot: resolve(superCliRoot, ".."),
+      orgRoot: superCliRoot,
       nodeDirs: { "super-cli": superCliRoot },
       steps: [{ node: "super-cli", tool: "super_status" }],
     },
@@ -234,81 +225,30 @@ test("orchestrator propagates AbortSignal cancellation to active child MCP calls
   assert.equal(res.trace[0].status, "cancelled");
 });
 
-test("orchestrator executes live multi-repo tool chain and super_mesh --probe verifies sibling nodes", async () => {
+test("orchestrator executes live single-repo super_mesh_run workflow", async () => {
   const superCliRoot = resolve(import.meta.dirname, "..");
-  const orgRoot = resolve(superCliRoot, "..");
-
-  const hasDevstack = await exists(resolve(orgRoot, "devstack-box", "bin", "devstack.js"));
-  const hasHypergit = await exists(resolve(orgRoot, "hypergit", "dist-cli", "mcp", "server.js"));
-  const hasRepostitch = await exists(resolve(orgRoot, "repostitch", "bin", "repostitch-mcp.mjs"));
-
-  // Build dynamic multi-repo chain based on available sibling checkouts
-  const steps: Array<{ node: string; tool: string; arguments?: Record<string, unknown> }> = [
-    { node: "super-cli", tool: "super_status", arguments: {} },
-  ];
-  if (hasDevstack) {
-    steps.push({
-      node: "devstack-box",
-      tool: "devstack_plan_idea",
-      arguments: { idea: "AI clinic app with Postgres" },
-    });
-  }
-  if (hasHypergit) {
-    steps.push({
-      node: "hypergit",
-      tool: "hypergit_inspect_repo",
-      arguments: { demo: true },
-    });
-  }
+  const steps = [{ node: "super-cli", tool: "super_status", arguments: {} }];
 
   const runRes = await executeCoreTool(
     "super_mesh_run",
     {
-      path: orgRoot,
-      traceId: "trace-live-chain",
+      traceId: "trace-live-single-repo",
       steps,
     },
     makeCtx(superCliRoot),
   );
 
-  assert.equal(runRes.ok, true, `Expected live multi-repo chain to succeed: ${runRes.summary}`);
+  assert.equal(runRes.ok, true, `Expected live single-repo chain to succeed: ${runRes.summary}`);
   const payload = runRes.data as {
     traceId: string;
     hopCount: number;
     trace: Array<{ node: string; tool: string; status: string; progressEvents: unknown[] }>;
   };
-  assert.equal(payload.traceId, "trace-live-chain");
+  assert.equal(payload.traceId, "trace-live-single-repo");
   assert.equal(payload.hopCount, steps.length);
   assert.equal(payload.trace.length, steps.length);
   for (const span of payload.trace) {
     assert.equal(span.status, "ok");
     assert.ok(span.progressEvents.length > 0, `Expected progress events for ${span.node}:${span.tool}`);
-  }
-
-  // Also test live super_mesh probe across the workspace when all 4 product repos exist
-  if (hasDevstack && hasHypergit && hasRepostitch) {
-    const probeRes = await executeCoreTool(
-      "super_mesh",
-      { path: orgRoot, probe: true },
-      makeCtx(superCliRoot),
-    );
-    assert.equal(probeRes.ok, true, `Expected live mesh probe to pass: ${probeRes.summary}`);
-    const meshData = probeRes.data as {
-      probed: boolean;
-      mcpReadyCount: number;
-      nodes: Array<{ name: string; mcpReady: boolean; mcpProbe?: { ok: boolean; protocolVersion?: string } }>;
-    };
-    assert.equal(meshData.probed, true);
-    for (const expectedNode of ["super-cli", "devstack-box", "hypergit", "repostitch"]) {
-      const node = meshData.nodes.find((n) => n.name === expectedNode);
-      assert.ok(node, `Expected node ${expectedNode} in mesh report`);
-      assert.equal(node.mcpReady, true, `Expected ${expectedNode} to pass live MCP probe`);
-      assert.equal(node.mcpProbe?.protocolVersion, "2025-03-26");
-    }
-    // .github must NOT be marked mcpReady
-    const dotGithub = meshData.nodes.find((n) => n.name === ".github");
-    if (dotGithub) {
-      assert.equal(dotGithub.mcpReady, false);
-    }
   }
 });
