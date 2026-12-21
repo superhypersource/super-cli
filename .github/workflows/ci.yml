@@ -25,6 +25,9 @@ jobs:
       typecheck-command: 'npm run typecheck'
       test-command: 'npm test'
       extra-verify-command: 'node src/cli.ts --help > /dev/null && node src/cli.ts doctor --json > /dev/null'
+      run-design-system-verify: true
+      check-hardcoded-hex: true
+      design-tokens-map: 'design/tokens.css=static/super-cli.tokens.css'
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
